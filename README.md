@@ -78,7 +78,7 @@ Also included:
   selects the mode.
 - **UR-field transmit targets.** Type `TG91`, `YSF`, `NX10`, `M17ECHO` or `P2510` as the UR call in DV mode.
 - **Menu items** for DMR ID, DMR color code, NXDN ID, Pager RIC, Digital TX Trim, Hotspot / Terminal and P25 NAC
-  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.08, also shown as "Current Version" in
+  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.09, also shown as "Current Version" in
   programming mode), while CAT `FV` still reports V1.11 so Kenwood's software keeps working.
 - **Pager messages** in the stock APRS message list, with pop-up and beep; **pages sent** from the same screen;
   DAPNET **Skyper rubrics** and the **DAPNET clock**.
