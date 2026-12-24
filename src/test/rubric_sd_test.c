@@ -27,9 +27,8 @@ static int f_close; static int fs_close(int fd) { (void)fd; if (f_close) { f_clo
 #define TASK_ID() 0x10
 #define MBOX_OF(x) (x)
 #define MSG_POOL(x) (x)
-#define MSG_ALLOC(p, n, q) alloc_(q)
-#define MSG_SEND(t, q) (sent = (q))
-#define MSG_DONE() ((void)0)
+static void *msg_get(unsigned p, unsigned n, int spare) { void *q = 0; (void)p; (void)n; (void)spare; alloc_(&q); return q == (void *)-1 ? 0 : q; }
+static int msg_put(unsigned d, void *q) { (void)d; sent = q; return 1; }
 #include "../arm/sdlook.c"
 static char names[96][18];
 const char *rubric_cache(int r) { return names[r]; }

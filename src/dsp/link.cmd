@@ -39,7 +39,8 @@ SECTIONS
     *(.text:xombe__irfft) *(.text:xombe__rfft) *(.text:xombe__dk_add_grain)
     *(.text:xombe__dk_wavetable) *(.text:xombe__synth_voiced_a)
     *(.text:xombe__synth_voiced_b) *(.text:xombe__phases) *(.text:xombe__dk_unvoiced_inv)
-    *(.text:xombe__spectral_shape_ts) *(.text:xombe__enhance) *(.text:xombe__golay23_decode)
+    *(.text:xombe__spectral_shape_ts) *(.text:xombe__enhance)
+    *(.text:xombe__enhance_a) *(.text:xombe__enhance_b) *(.text:xombe__golay23_decode)
     mini_libc.obj(.text:__c6xabi_divf)
   } > L2FREE
   .l2rodata : { dmr_rx.obj(.const) } > L2FREE

@@ -31,17 +31,23 @@
 #define DTQ_SND     ((int (*)(unsigned, void *, int))0xc004b298u)   /* task, blk - 8, tmo; ARM code (even address) */
 #define COM_STATE   ((int (*)(void))0xc00279f1u)                                     /* as PORT_OUT: 1 -> */
 #define COM_WAKE    ((void (*)(void))0xc0023853u)
+#define TASK_ID     ((uint32_t (*)(void))0xc001d6a3u)
 #define PORT_MODE   ((const volatile uint8_t *)0xC235E2C6u)                          /* 1: port owned by CAT */
 #define COM_ROOM    1024u                       /* left in the COM pool for the stock users */
 uint32_t port_drop[3];                          /* debug: messages to the host dropped: COM pool short, port queue
                                                    full, port not in CAT mode */
+static void port_send(const void *d, unsigned n, unsigned port);
 static void port_out(const void *d, unsigned n, unsigned port)
+{
+    if (TASK_ID() == SRC_COM && COM_STATE() == 1) COM_WAKE();     /* the Com task only: it uses the stock's one message buffer */
+    port_send(d, n, port);
+}
+static void port_send(const void *d, unsigned n, unsigned port)
 {
     uint8_t *m = (uint8_t *)-1;
     void *b = (void *)-1;
     const uint8_t *s = (const uint8_t *)d;
     unsigned i, task = port == 1u ? 0x13u : 9u;
-    if (COM_STATE() == 1) COM_WAKE();
     if (PORT_MODE[port] != 1u) { port_drop[2]++; return; }
     if (MPL_GET_POL(SRC_COM, COM_ROOM, &b, 0) != 0 || b == (void *)-1 || !b) { port_drop[0]++; return; }
     MPL_REL(b);
@@ -81,6 +87,10 @@ void pghot_mode0(void);
 int pghot_busy(void);
 uint8_t pghot_space(void);
 int pghot_mode_ok(uint8_t mode);
+#ifndef HANG_LOG
+#define HANG_LOG 0                              /* make DEBUG=1 */
+#endif
+#define CMD_MEMR        0x7C                    /* debug build: {u32 address, u8 n <= 240} -> {u32 address, n bytes} */
 #define CMD_ACK         0x70
 #define CMD_NAK         0x7F
 #define MODE_DSTAR_BIT  0x01
@@ -448,6 +458,20 @@ static void frame(unsigned port, const uint8_t *f, unsigned len)
         if (mmdvm_term || mmdvm_hot) { term_eot_pending = 1; break; }
         if (lb_have_hdr || lb_n) loopback_replay(port);
         break;
+#if HANG_LOG
+    case CMD_MEMR: {                            /* works while the UI task (CAT) hangs; main RAM and our shared RAM only */
+        uint32_t a;
+        if (n != 5 || p[4] > 240) { nak(port, cmd, 4); break; }
+        a = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        n = p[4];
+        if (!((a >= 0xC0000000u && a + n <= 0xC2500000u) || (a >= 0x80000000u && a + n <= 0x80002000u))) { nak(port, cmd, 4); break; }
+        out[0] = 0xE0; out[1] = (uint8_t)(n + 7); out[2] = cmd;
+        for (i = 0; i < 4; i++) out[3 + i] = p[i];
+        for (i = 0; i < n; i++) out[7 + i] = ((const volatile uint8_t *)a)[i];
+        port_send(out, n + 7, port);
+        break;
+    }
+#endif
     default:
         nak(port, cmd, 1);
         break;

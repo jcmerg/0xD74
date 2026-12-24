@@ -33,9 +33,6 @@
 #define BAND_APPLY ((void (*)(uint32_t, uint32_t))0xc00215d9u)
 /* the UI task applies our record in its message loop (ui_loop_tick: after every message);
    a private message wakes it. Posting CAT FQ's UI event instead reset the radio in hotspot mode. */
-#define POOL_GET_NW ((int (*)(uint32_t, uint32_t, void **))0xc001c649u)  /* pool, size, &blk; no wait */
-#define MBX_SEND    ((void (*)(uint32_t, void *))0xc001c4e5u)
-#define MSG_DONE    ((void (*)(void))0xc001ada1u)
 #define UI_IDLE_PASS ((void (*)(void))0xc006464bu)               /* stock: the loop's pass when mailbox 0x1a is empty */
 #define APP_DISPATCH ((void (*)(uint8_t *))0xc0023a61u)           /* stock: dispatch of a dst-0x10 message */
 #define EV_PG_WAKE  0x00B0FE02u                                    /* private event (not in the image) */
@@ -128,17 +125,18 @@ static void ph_fail(void) { ap_req = 0; ph_end = 1; }
 /* wake the UI task (mailbox 16, dst 0x10: other dst values are a fatal error); pool: the Com task's is 11, the
    DSP-control task takes the UI's (0x10), as its other messages do (ui.c task_msg). One wake-up at a time. */
 static volatile uint8_t ui_waking;
+void *msg_get(uint32_t pool, uint32_t size, int spare);     /* walk.c */
+int msg_put(uint32_t dest, void *b);
 static void ui_wake(uint32_t pool)
 {
-    uint8_t *q = 0;
+    uint8_t *q;
     if (ui_waking) return;
-    POOL_GET_NW(pool, 4 + 0xc, (void **)&q); MSG_DONE();
-    if (!q || q == (uint8_t *)-1) return;       /* the next message to the UI task runs the hook anyway */
+    if (!(q = msg_get(pool, 4 + 0xc, 0))) return;       /* the next message to the UI task runs the hook anyway */
     ui_waking = 1;
     *(uint16_t *)q = (uint16_t)pool; *(uint16_t *)(q + 2) = 0x10;
     *(uint32_t *)(q + 4) = EV_PG_WAKE; *(uint16_t *)(q + 8) = 0; *(uint16_t *)(q + 10) = 4;
     q[12] = q[13] = q[14] = q[15] = 0;
-    MBX_SEND(16, q); MSG_DONE();
+    if (!msg_put(16, q)) ui_waking = 0;
 }
 
 /* stock UI task loop, bl @ 0xC00A043C (only call of c006464a): our apply first, then the stock pass redraws it */

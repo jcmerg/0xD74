@@ -39,9 +39,9 @@
 #define WALK_ST    ((volatile uint32_t *)0x80001FF0u)            /* status for the DSP (hook.c WALK_ADDR) */
 #define WALK_MAGIC 0x4B4C4157u
 
-#define MSG_ALLOC_W  ((int (*)(uint32_t, uint32_t, void **))0xc001c613u)   /* pool, size, &msg (waits) */
-#define MSG_SEND_W   ((void (*)(uint32_t, void *))0xc001c4e5u)
-#define MSG_DONE     ((void (*)(void))0xc001ada1u)
+#define POOL_GET_NW  ((int (*)(uint32_t, uint32_t, void **))0xc001c649u)   /* pool, size, &msg; no wait */
+#define MBX_SEND_NW  ((int (*)(uint32_t, void *))0xc001c4f3u)              /* 0 = sent */
+#define POOL_REL     ((void (*)(void *))0xc001c67du)
 
 /* stock beep ids (table 0xC0147E78): 0x2b = 50 ms 1397 Hz, 0x21 = 880 Hz short-long-short; neither is tied to a
    beep setting */
@@ -60,6 +60,17 @@ static int phys_held(void) { return !((GPIO01_IN >> 7) & 1u); }
 #ifndef CRASH_TRAIL
 #define CRASH_TRAIL 0                   /* make CRASHLOG=1 */
 #endif
+#ifndef HANG_LOG
+#define HANG_LOG 0                      /* make DEBUG=1 */
+#endif
+#if HANG_LOG
+static void hang_step(uint32_t code, uint32_t a, uint32_t b);
+uint32_t msg_room(uint32_t pool);
+static void hang_beat(void);
+#else
+#define hang_step(c, a, b) ((void)0)
+#define hang_beat() ((void)0)
+#endif
 #if CRASH_TRAIL
 #define TRAIL       ((volatile uint32_t *)0x80001C00u)
 #define TRAIL_MAGIC 0x4C415254u
@@ -72,8 +83,9 @@ void arm_trail(uint32_t code, uint32_t a, uint32_t b)
     TRAIL[4 + 2u * (n % TRAIL_N)] = code << 24 | (a & 0xFFFFFFu);
     TRAIL[5 + 2u * (n % TRAIL_N)] = b;
     TRAIL[1] = n + 1u;
+    hang_step(code, a, b);
 }
-void arm_trail_beat(void) { if (TRAIL[0] == TRAIL_MAGIC) TRAIL[2]++; }
+void arm_trail_beat(void) { if (TRAIL[0] == TRAIL_MAGIC) TRAIL[2]++; hang_beat(); }
 
 /* the DSP's crash record of the previous run (class 0 cmd 0x68, hook.c cr_sd_send) -> lines of CRASH.LOG (SD) */
 void sd_crash_line(const char *s, unsigned n);   /* sdlook.c */
@@ -147,10 +159,120 @@ void crash_msg(const volatile uint8_t *d)
     cr_put(l, (unsigned)(p - l));
     if (d[0] == 3) cr_flush();
 }
+#elif HANG_LOG
+void arm_trail(uint32_t code, uint32_t a, uint32_t b) { hang_step(code, a, b); }
+void arm_trail_beat(void) { hang_beat(); }
+void crash_msg(const volatile uint8_t *d) { (void)d; }
 #else
 void arm_trail(uint32_t code, uint32_t a, uint32_t b) { (void)code; (void)a; (void)b; }
 void arm_trail_beat(void) {}
 void crash_msg(const volatile uint8_t *d) { (void)d; }
+#endif
+#if HANG_LOG
+/* make DEBUG=1: the last 256 steps in RAM, for a radio that hangs (no reset): tools/hangdump.py reads them, the kernel's
+   tables and the task stacks over USB through the Com task (mmdvm.c CMD_MEMR), which runs on while the UI task is stuck.
+   Entry: a kernel counter (it only orders the entries, no clock), code << 24 | a, b, free bytes of the UI pool (0x10) << 16 | of the DSP-control pool (0x0F) */
+#define KCB        ((const volatile uint32_t *)0xC235A23Cu)     /* the kernel's control block: [9] a counter, [29] pool table */
+#define POOL_FREE(i) (((const volatile uint32_t *)((const volatile uint32_t *)KCB[29])[i])[5])
+#define KERNEL_CNT  (KCB[9])
+#define HL_N       256u
+uint32_t hang_log[HL_N][4], hang_n, hang_beats, hang_err[6];
+static void hang_step(uint32_t code, uint32_t a, uint32_t b)
+{
+    uint32_t *e = hang_log[hang_n++ % HL_N];         /* several tasks write: an entry may get lost, never more */
+    e[0] = KERNEL_CNT; e[1] = code << 24 | (a & 0xFFFFFFu); e[2] = b;
+    e[3] = POOL_FREE(0x10) << 16 | (POOL_FREE(0x0F) & 0xFFFFu);
+}
+/* Without USB: a task that stays with one message for 16 DSP messages (about 30 s), or a pool somebody waits for that
+   long, is a hang. Then the pools, the waiting tasks with the return addresses on their stacks and the last 64 steps go to CRASH.LOG,
+   a line at a time as the Fs task takes them (about a minute; at most twice per boot). The DSP-control task and the UI
+   task both look, so either may be the one that hangs. All in hex; addresses: arm-none-eabi-addr2line / the .elf's nm */
+void sd_crash_line(const char *s, unsigned n);       /* sdlook.c */
+#define HC_OK(a) ((a) >= 0xC0000000u && (a) < 0xC2500000u && !((a) & 3u))
+static char hc_buf[192];
+static char *hc_x(char *p, uint32_t v)
+{
+    int i = 28;
+    *p++ = ' ';
+    while (i && !(v >> i)) i -= 4;
+    for (; i >= 0; i -= 4) *p++ = "0123456789abcdef"[v >> i & 15u];
+    return p;
+}
+void hang_check(int beat)
+{
+    static const uint8_t box[5] = { 0xD, 0xE, 0xF, 0x10, 0x12 }, pool[7] = { 0xB, 0xD, 0xF, 0x10, 0x12, 0x1A, 0xE };
+    static uint32_t idx[5], since[12], beats, line, top;
+    static uint8_t busy, runs;
+    const volatile uint32_t *w, *mb = (const volatile uint32_t *)KCB[23], *mp = (const volatile uint32_t *)KCB[29];
+    uint32_t i, k, n;
+    char *p = hc_buf;
+    if (busy) return;
+    busy = 1;
+    if (beat) beats++;
+    if (!line) {
+        for (i = k = 0; i < 12; i++) {
+            if (i < 5) {
+                w = (const volatile uint32_t *)mb[box[i]];
+                if (w[2] != (uint32_t)w + 8u || w[7] != idx[i]) { idx[i] = w[7]; since[i] = beats; }
+            } else {
+                w = (const volatile uint32_t *)mp[pool[i - 5]];
+                if (w[0] == (uint32_t)w) since[i] = beats;
+            }
+            if (beats - since[i] >= 16u) k |= 1u << i;
+        }
+        if (!k || runs >= 2) { busy = 0; return; }
+        runs++; line = 1; top = hang_n;
+        *p++ = '\r'; *p++ = '\n'; *p++ = 'H'; *p++ = 'A'; *p++ = 'N'; *p++ = 'G';
+        p = hc_x(p, k); p = hc_x(p, beats); p = hc_x(p, top); p = hc_x(p, KERNEL_CNT);
+    } else if (msg_room(0x12) < 400u) { busy = 0; return; }
+    else if (line == 1) {                              /* pools: number, free */
+        *p++ = 'P';
+        for (i = 0; i < 7; i++) { p = hc_x(p, pool[i]); p = hc_x(p, ((const volatile uint32_t *)mp[pool[i]])[5]); }
+        line = 2;
+    } else if (line < 2 + 0x1B) {                      /* a task: state, waits for, called from, stack */
+        uint32_t t = ((const volatile uint32_t *)KCB[20])[line - 1];
+        *p++ = 'T'; p = hc_x(p, line - 1);
+        line++;
+        if (HC_OK(t)) {
+            w = (const volatile uint32_t *)t;
+            p = hc_x(p, w[4]); p = hc_x(p, w[22]); p = hc_x(p, w[21]); *p++ = ' '; *p++ = ':';
+            n = w[13];
+            if (HC_OK(n) && n >= w[15] && n < w[15] + w[16])
+                for (; n < w[15] + w[16] && p < hc_buf + 170; n += 4) {
+                    k = *(const volatile uint32_t *)n;
+                    if ((k & 1u) && k >= 0xC0000100u && k < 0xC01A2000u) p = hc_x(p, k);
+                }
+        }
+    } else {                                           /* steps: counter, code and a, b, pools; four a line */
+        *p++ = 'S';
+        for (i = 0; i < 4; i++) {
+            n = 64u - (line - (2u + 0x1Bu)) * 4u - i;
+            if (n > top) continue;
+            for (k = 0; k < 4; k++) p = hc_x(p, hang_log[(top - n) % HL_N][k]);
+            *p++ = ' '; *p++ = ';';
+        }
+        if (++line == 2 + 0x1B + 16) { line = 0; for (i = 0; i < 12; i++) since[i] = beats; }
+    }
+    *p++ = '\r'; *p++ = '\n';
+    sd_crash_line(hc_buf, (unsigned)(p - hc_buf));
+    busy = 0;
+}
+static void hang_beat(void)                          /* every DSP message: the UI pool's level when it changes by 1/8 */
+{
+    static uint32_t last = 8;
+    uint32_t v = POOL_FREE(0x10) * 8u / 0x1400u;
+    if (!hang_beats) {                               /* the stock's error record (c0049904): caller, code, line */
+        int k;
+        for (k = 0; k < 4; k++) hang_err[k] = ((const volatile uint32_t *)0xFFFF1EE4u)[k];
+        hang_err[4] = *(const volatile uint32_t *)0xFFFF1FF8u; hang_err[5] = *(const volatile uint32_t *)0xFFFF1FFCu;
+    }
+    hang_beats++;
+    if (v != last && v < 7) arm_trail(0x40, v, *(const volatile uint32_t *)0xC235DE7Cu);
+    last = v;
+    hang_check(1);
+}
+#else
+void hang_check(int beat) { (void)beat; }
 #endif
 
 /* a PTT key event as the GPIO task posts it (c0161250): {src 0x0c, dst 0x210, ev 0xc01202, len 4, key 0x19, state} */
@@ -164,16 +286,40 @@ void inject_ptt(int state)                      /* also pager_tx.c */
 }
 
 /* stock beep request as the UI makes it, from the UI's pool (works from any task: ui.c page_to_aprs does the same) */
+/* Messages to the stock's tasks. Never wait: a task that waits for the UI's pool while the UI waits for that task stops
+   the radio. And never the stock's check (c001ada0) after a failed call: it restarts the radio.
+   spare: only while a quarter of the pool stays free, for the stock's own messages, which do wait */
+#define MSG_KCB      ((const volatile uint32_t *)0xC235A23Cu)              /* kernel control block, [29] pool table */
+uint32_t msg_drops;                                                        /* messages that found no room */
+static const volatile uint32_t *pool_cb(uint32_t pool) { return ((const volatile uint32_t *const volatile *)MSG_KCB[29])[pool]; }
+uint32_t msg_room(uint32_t pool) { return pool_cb(pool)[5]; }              /* [4] size, [5] free bytes */
+void *msg_get(uint32_t pool, uint32_t size, int spare)
+{
+    const volatile uint32_t *p = pool_cb(pool);
+    void *b = 0;
+    if ((!spare || p[5] >= size + 12u + p[4] / 4u) && !POOL_GET_NW(pool, size, &b) && b && b != (void *)-1) return b;
+    msg_drops++;
+    arm_trail(0x45, pool, size);
+    return 0;
+}
+int msg_put(uint32_t dest, void *b)                                        /* 1 = sent */
+{
+    if (!MBX_SEND_NW(dest, b)) return 1;
+    POOL_REL(b);
+    msg_drops++;
+    arm_trail(0x46, dest, 0);
+    return 0;
+}
+
 void stock_beep(uint8_t id)                     /* also pager_tx.c */
 {
-    uint8_t *b = 0;
+    uint8_t *b;
     arm_trail(7, id, 0);
-    MSG_ALLOC_W(0x10, 16, (void **)&b); MSG_DONE();
-    if (!b || b == (uint8_t *)-1) return;
+    if (!(b = msg_get(0x10, 16, 1))) return;
     *(uint16_t *)b = 0x10; *(uint16_t *)(b + 2) = 0xD; *(uint32_t *)(b + 4) = 0x00D10001u;
     *(uint16_t *)(b + 8) = 0; *(uint16_t *)(b + 10) = 4;
     b[12] = id; b[13] = b[14] = b[15] = 0;
-    MSG_SEND_W(0xD, b); MSG_DONE();
+    msg_put(0xD, b);
 }
 
 /* The radio task's per-band arrays (PTT_STATE, DV_SUB) are indexed by its unit number: 1 = A, 2 = B (3 = the

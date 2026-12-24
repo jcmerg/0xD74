@@ -8,6 +8,7 @@
 void voc_init(void);
 void voc_push_frame(char fr[4][24]);
 void voc_push_params(const char d[49], int errs);   /* 49 decoded bits (YSF/NXDN) */
+void voc_hold_start(void);              /* before a push: streams that come several frames at once */
 void voc_push_imbe(const char d[88], int errs);     /* 88 IMBE data bits (P25 Phase 1, after imbe_ecc) */
 /* One 0.5 ms block. heavy_busy != 0 forbids a frame prepare in this block
  * (another heavy job already ran). Fills out48[24]; returns 1 if voice active. */

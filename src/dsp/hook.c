@@ -638,6 +638,39 @@ COLD static void cp_account(void)
     trm_pcm_put();
 }
 
+#ifdef DBG_LOAD
+/* debug: DSP load for the ARM (tools read it), words 20.. of the pager line at 0x80001190, once a second, from 20 s
+   after boot: "LOAD", worst block, worst POCSAG part, longest block interval (cycles, a block is 139205), longest run
+   of late blocks (> 1.05 x) << 16 | longest run of blocks with the stock's mailbox busy flag set, late blocks, then
+   the last second's mean per block: all, POCSAG */
+COLD __attribute__((noinline)) static void load_meas(uint32_t t0, uint32_t dt, uint32_t pg)
+{
+    static uint32_t last, mx, mxpg, mxiv, run, mxrun, brun, mxbrun, late, sum, sumpg, n;
+    volatile uint32_t *o = (volatile uint32_t *)0x80001190u;
+    uint32_t iv = t0 - last;
+    int i;
+    last = t0;
+    if (blocks < 40000u) {
+        mx = mxpg = mxiv = run = mxrun = brun = mxbrun = late = sum = sumpg = n = 0;
+        return;
+    }
+    if (dt > mx) mx = dt;
+    if (pg > mxpg) mxpg = pg;
+    if (iv > mxiv) mxiv = iv;
+    if (iv > 146165u) { late++; if (++run > mxrun) mxrun = run; } else run = 0;
+    if (*(volatile uint32_t *)0x11833870u) { if (++brun > mxbrun) mxbrun = brun; } else brun = 0;
+    sum += dt >> 4; sumpg += pg >> 4;
+    if (++n < 2048u) return;
+    o[1] = mx; o[2] = mxpg; o[3] = mxiv;
+    o[4] = (mxrun > 0xFFFFu ? 0xFFFFu : mxrun) << 16 | (mxbrun > 0xFFFFu ? 0xFFFFu : mxbrun);
+    o[5] = late; o[6] = sum >> 7; o[7] = sumpg >> 7;
+    o[0] = 0x4C4F4144u;
+    *(volatile uint32_t *)0x01844040u = 0x80001180u; *(volatile uint32_t *)0x01844044u = 16;
+    for (i = 0; i < 10000 && *(volatile uint32_t *)0x01844044u; i++) ;
+    sum = sumpg = n = 0;
+}
+#endif
+
 #ifdef DBG_PROF
 /* debug build (make dsp DSP_DBG=-DDBG_PROF): cycles per block of the parts outside the profile's total:
    0 inj_update, 1 ann_poll, 2 tail after the total (cp_account .. packet bits), 3 head before t0
@@ -1179,8 +1212,11 @@ COLD static void on_lc(void *ctx, int dt, int flco, int fid, uint32_t dst, uint3
 /* Send one class-0 / cmd-0x5A message through the stock DSP->ARM mailbox
  * (0x80000080 header, 0x80000084 payload), reusing the stock L1D writeback
  * (0x1181fe00) and send routine (0x1181fde0: sequence byte, valid bit, CHIPSIG).
- * Called from the same Swi as all stock senders, only when the stock sequence
- * counter has been quiet for >= 2 blocks and the mailbox valid bit is clear. */
+ * Our callers run in the 0.5 ms block Swi. The stock sender does not: it is a BIOS task (0x11806440), which writes
+ * header and payload straight into the mailbox and sets the valid bit last, so the block Swi can interrupt it half way.
+ * The stock's own gate (0x80003460, at the start of every block Swi) is the valid bit plus the flag below: set when it
+ * starts the task on a queued message, cleared after the send. Both must be clear, else one message destroys the other. */
+#define STOCK_MB_BUSY (*(volatile uint32_t *)0x11833870u)       /* DP 0x11833808 + 26 words */
 typedef void (*vfn_t)(void);
 /* DSP->ARM mailbox, class 0, private command (< 0x80: ignored by stock); payload <= 16 bytes (the ARM copies it
    into a 20-byte message incl. the 4-byte header). Returns 0 if the ARM has not consumed the previous message. */
@@ -1190,6 +1226,15 @@ COLD static int mb_send(uint8_t cmd, const uint8_t *payload, int len)
     volatile uint32_t *l1dwibar = (volatile uint32_t *)0x01844030u, *l1dwiwc = (volatile uint32_t *)0x01844034u;
     uint8_t b0;
     int i;
+    if (STOCK_MB_BUSY) {                             /* the stock is about to write the mailbox, or doing it: next block */
+#ifdef DBG_MBCOLL                                    /* count for the ARM: word 12 of the DSP's pager line (PS_ADDR + 0x40) */
+        static uint32_t coll;
+        *(volatile uint32_t *)0x800011B0u = 0x4D420000u | (++coll & 0xFFFFu);
+        *(volatile uint32_t *)0x01844040u = 0x80001180u; *(volatile uint32_t *)0x01844044u = 16;
+        for (i = 0; i < 10000 && *(volatile uint32_t *)0x01844044u; i++) ;
+#endif
+        return 0;
+    }
     /* writeback-invalidate the mailbox's 64 bytes only, so mb[0] is read fresh. The global L1D writeback-invalidate
        used before cost ~28k cycles in the announcing block, every 1.5 s of a call (measured 2026-12-20) */
     *l1dwibar = 0x80000080u; *l1dwiwc = 16;
@@ -1450,6 +1495,7 @@ COLD static void on_nxdn_voice(void *ctx, char fr[4][24])
     if (owner < 0) owner = band;                  /* only frames with a valid LICH + SACCH (or on the frame grid) */
     if (band != owner) return;
     last_frame[band] = blocks;
+    voc_hold_start();
     voc_push_frame(fr);
 }
 
@@ -1899,6 +1945,20 @@ __attribute__((noinline)) COLD static void dbg_period(uint32_t t0)
 #ifdef DBG_XEBENCH
 COLD static void xe_bench_block(void);
 #endif
+/* the receivers took long in this block (a sync, a page's end: usual ~22k cycles of the block's 139k): the vocoder's step,
+   up to 78k, waits for the next block. It needs up to 24 of a frame's 40 blocks, so at most 12 of 40 are taken from it (8 in the long run) */
+#ifndef RX_HEAVY
+#define RX_HEAVY 34000u
+#endif
+static int rx_heavy(uint32_t cyc)
+{
+    static int credit;                               /* in 1/5 blocks */
+    if (credit < 20) credit++;
+    if (cyc <= RX_HEAVY || credit < 5) return 0;
+    credit -= 5;
+    return 1;
+}
+
 int16_t *d74_process(void *ring, int16_t *src)
 {
     uint32_t t0, dt;
@@ -2000,7 +2060,7 @@ int16_t *d74_process(void *ring, int16_t *src)
         uint32_t tp = read_tsc(), dtp;
         voc_lvl = c2_mode ? C2_LVL : SPK_AMBE;  /* IMBE (P25) plays through xombe at AMBE+2's level */
         if (c2_mode) active = c2_speaker(busy);
-        else active = voc_block(vocbuf, busy);
+        else active = voc_block(vocbuf, busy || rx_heavy(tp - t0));
         dtp = read_tsc() - tp; pr_sum[2] += dtp; if (dtp > pr_max[2]) pr_max[2] = dtp;
     }
 #ifdef DBG_XEBENCH
@@ -2042,6 +2102,9 @@ int16_t *d74_process(void *ring, int16_t *src)
     dt = read_tsc() - t0;
     if (dt > cyc_max) cyc_max = dt;
     cyc_sum += dt;
+#ifdef DBG_LOAD
+    load_meas(t0, dt, cp_blk[4]);
+#endif
 #ifdef DBG_CRASH
     cr_beat_rx(dt);
 #endif

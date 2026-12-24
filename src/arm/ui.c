@@ -448,6 +448,12 @@ void ui_class_watch(void)
 /* after every stock redraw pass (UI task): publish the PTT band's target, override the UR line */
 void term_poll(void);                                                   /* trim.c */
 void pager_ui_tick(void);                                               /* pager_tx.c: the band back after a page */
+/* The call state below (ds, lh, dl, dmr_*, call_*, amp_band, icon_kind) is used by three tasks: the DSP-control task (calls), the
+   Fs task (names from the card) and the UI task (redraw). One at a time: who finds it in use leaves the job, and the
+   task that has it does it before it lets go. Nobody waits. */
+enum { CALL_MSG = 1, CALL_END = 2, CALL_NAME = 4, CALL_SYNC = 8, CALL_REDO = 16, CALL_END1 = 32 };   /* END1: the end before the MSG */
+static volatile uint8_t call_redo;         /* the call shown found no room for its messages: again once there is (ui_queue_run) */
+static void call_do(uint32_t job, const volatile uint8_t *d);
 static void mode_icon_sync(int band);
 static void amp_check(void);
 static void ur_update(uint16_t bits)
@@ -469,8 +475,7 @@ static void ur_update(uint16_t bits)
     term_poll();
     pager_ui_tick();
     if (bits & 0x7F) post_ur(sel, &m);
-    mode_icon_sync(0); mode_icon_sync(1);          /* a channel / UR / mode change can change our icon */
-    amp_check();                                   /* ... or close our speaker source (amp_sync) */
+    call_do(CALL_SYNC, 0);          /* a channel / UR / mode change can change our icon or close our speaker source */
 }
 
 /* ---- received-call line ---- */
@@ -481,30 +486,31 @@ static int call_band = -1, call_live;
    stock never opens it for YSF / NXDN / P25 / M17 (it only does for D-STAR and FM it detects), so the decoded voice the
    DSP writes to the speaker stays silent. We send the same messages for the call's band while a call is live, unless
    the stock already has that band's source open (mask 0xC235DE7C bit 3 + band), and close only what we opened. */
-#define MSG_ALLOC_W  ((int (*)(uint32_t, uint32_t, void **))0xc001c613u)
-#define MSG_SEND_W   ((void (*)(uint32_t, void *))0xc001c4e5u)
-#define MSG_DONE     ((void (*)(void))0xc001ada1u)
 #define AUDIO_SRC_MASK (*(volatile const uint32_t *)0xC235DE7Cu)
 static int amp_band = -1;                      /* the band whose AF source we opened, -1 = none */
 
 /* message {u16 src, u16 dest, u32 event, u16 0, u16 len} + payload, as the stock builder 0xc00c7a92 / sender 0xc00c7b16 */
-static void task_msg(uint32_t src, uint32_t dest, uint32_t id, const uint8_t *pl, uint32_t len)
+void arm_trail(uint32_t code, uint32_t a, uint32_t b);                  /* walk.c (debug builds) */
+void *msg_get(uint32_t pool, uint32_t size, int spare);                 /* walk.c: never waits, 0 = no room */
+int msg_put(uint32_t dest, void *b);
+uint32_t msg_room(uint32_t pool);
+static int task_msg(uint32_t src, uint32_t dest, uint32_t id, const uint8_t *pl, uint32_t len, int spare)   /* 1 = sent */
 {
-    uint8_t *b = 0;
+    uint8_t *b;
     uint32_t i;
-    MSG_ALLOC_W(0x10, 12 + len, (void **)&b); MSG_DONE();
-    if (!b || b == (uint8_t *)-1) return;
+    arm_trail(0x44, id, pl[0] | (uint32_t)pl[1] << 8);
+    if (!(b = msg_get(0x10, 12 + len, spare))) return 0;
     *(uint16_t *)b = (uint16_t)src; *(uint16_t *)(b + 2) = (uint16_t)dest; *(uint32_t *)(b + 4) = id;
     *(uint16_t *)(b + 8) = 0; *(uint16_t *)(b + 10) = (uint16_t)len;
     for (i = 0; i < len; i++) b[12 + i] = pl[i];
-    MSG_SEND_W(dest, b); MSG_DONE();
+    return msg_put(dest, b);
 }
 uint32_t af_msgs;                              /* AF open / close messages sent (callerid.c AF_DEBUG) */
-static void af_msg(uint32_t id, uint8_t b12, uint8_t b13)
+static int af_msg(uint32_t id, uint8_t b12, uint8_t b13)
 {
     af_msgs++;
     uint8_t pl[4] = { b12, b13, 0, 0 };
-    task_msg(0x10, 0xD, id, pl, 4);
+    return task_msg(0x10, 0xD, id, pl, 4, 0);
 }
 
 static void amp_sync(int want)
@@ -512,14 +518,16 @@ static void amp_sync(int want)
     /* a mode change (DV -> DR) makes the radio task close the band's source, ours included: open it again */
     if (want >= 0 && want == amp_band && !(AUDIO_SRC_MASK & (1u << (3 + want)))) amp_band = -1;
     if (want == amp_band) return;
-    if (amp_band >= 0) { af_msg(0x00D10A01u, (uint8_t)amp_band, 0); amp_band = -1; }
-    if (want >= 0 && !(AUDIO_SRC_MASK & (1u << (3 + want)))) { af_msg(0x00D10801u, 1, (uint8_t)want); amp_band = want; }
+    if (amp_band >= 0) { if (!af_msg(0x00D10A01u, (uint8_t)amp_band, 0)) return; amp_band = -1; }   /* no room: next time */
+    if (want >= 0 && !(AUDIO_SRC_MASK & (1u << (3 + want)))) { if (af_msg(0x00D10801u, 1, (uint8_t)want)) amp_band = want; }
 }
 
 static void amp_check(void) { amp_sync(call_live && call_band >= 0 ? call_band : -1); }
 /* received calls are shown by the stock D-STAR call display (ds_call), pages by the stock APRS message pop-up: here only
    the speaker amplifier follows the call */
-static void call_post(void) { amp_check(); }
+static void ds_end(void);
+static int ds_over;                            /* the end of the call shown could not be sent yet */
+static void call_post(void) { if (ds_over) ds_end(); amp_check(); }
 
 /* ---- the stock D-STAR received-call display ----
  * Our calls are posted to task 0x10 as the D-STAR protocol task does for a received header: 0x00ED0002 at the start,
@@ -629,7 +637,7 @@ static void ds_call(int band, const char *my, const char *sfx, const char *ur, c
 {
     uint8_t pl[0x3E];
     int i, chg;
-    if (ds.live && ds.band != band) { pl[0] = (uint8_t)(ds.band + 1); pl[1] = 1; pl[2] = 0; pl[3] = 0; task_msg(0x0E, 0x10, 0x00ED0302u, pl, 4); ds.live = 0; mode_icon_sync(ds.band); }
+    if (ds_over || (ds.live && ds.band != band)) { ds_end(); if (ds_over) { call_redo = 1; return; } }
     chg = !ds.live;
     chg |= ds_set(ds.my, 8, my); chg |= ds_set(ds.sfx, 4, sfx); chg |= ds_set(ds.ur, 8, ur);
     chg |= ds_set(ds.rpt, 16, rpt && rpt[0] ? rpt : "DIRECT  DIRECT");
@@ -640,7 +648,7 @@ static void ds_call(int band, const char *my, const char *sfx, const char *ur, c
     ds.kind = sfx[0] == 'D' ? 1 : sfx[0] == 'Y' ? 2 : sfx[0] == 'N' ? 3 : sfx[0] == 'M' ? 4 : 5;
     if (!ds.live) {                                        /* RX start: clears the stock's received-call state */
         pl[0] = (uint8_t)(band + 1); pl[1] = 1; pl[2] = 0; pl[3] = 0;
-        task_msg(0x0E, 0x10, 0x00ED0002u, pl, 4);
+        if (!task_msg(0x0E, 0x10, 0x00ED0002u, pl, 4, 1)) goto again;
         ds.live = 1; ds.band = band; i = 1;
         mode_icon_sync(band);
     }
@@ -650,15 +658,19 @@ static void ds_call(int band, const char *my, const char *sfx, const char *ur, c
     for (chg = 0; chg < 4; chg++) pl[10 + chg] = ds.sfx[chg];
     for (chg = 0; chg < 20; chg++) pl[0x26 + chg] = ds.msg[chg];
     pl[0x3B] = 0x5F; pl[0x3C] = 0x5F; pl[0x3D] = 0;     /* no EMR / BK flag, no code squelch */
-    task_msg(0x0E, 0x10, 0x00ED0102u, pl, 0x3E);           /* header: callsigns */
-    if (i) { pl[1] = 2; task_msg(0x0E, 0x10, 0x00ED0102u, pl, 0x3E); }   /* message line */
+    if (!task_msg(0x0E, 0x10, 0x00ED0102u, pl, 0x3E, 1)) goto again;                 /* header: callsigns */
+    if (i) { pl[1] = 2; if (!task_msg(0x0E, 0x10, 0x00ED0102u, pl, 0x3E, 1)) goto again; }   /* message line */
+    return;
+again:                                                     /* no room: all of it later (only DMR is announced again) */
+    ds.my[0] = 0; ds.msg[0] = 0; call_redo = 1;
 }
 static void ds_end(void)
 {
     uint8_t pl[4];
-    if (!ds.live) return;
+    if (!ds.live) { ds_over = 0; return; }
     pl[0] = (uint8_t)(ds.band + 1); pl[1] = 1; pl[2] = 0; pl[3] = 0;   /* as the stock's end pattern (A1) */
-    task_msg(0x0E, 0x10, 0x00ED0302u, pl, 4);
+    ds_over = !task_msg(0x0E, 0x10, 0x00ED0302u, pl, 4, 0);
+    if (ds_over) return;
     ds.live = 0;
     mode_icon_sync(ds.band);
 }
@@ -785,7 +797,7 @@ static void dmr_ds(int band, const char *call, const char *name)
 }
 
 /* from the DSP-message hook (callerid.c): DMR LC payload src[3] dst[3] flco band ... */
-void ui_dmr(const volatile uint8_t *d)
+static void dmr_msg(const volatile uint8_t *d)
 {
     const char *call = 0, *name = 0;
     dmr_src = ((uint32_t)d[0] << 16) | ((uint32_t)d[1] << 8) | d[2];
@@ -802,7 +814,7 @@ void ui_dmr(const volatile uint8_t *d)
 }
 
 /* P25 (DSP cmd 0x59): src[3] dst[3] lcf band nac[2]: as DMR (P25 source IDs are DMR IDs on the networks) */
-void ui_p25(const volatile uint8_t *d)
+static void p25_msg(const volatile uint8_t *d)
 {
     const char *call = 0, *name = 0;
     dmr_src = ((uint32_t)d[0] << 16) | ((uint32_t)d[1] << 8) | d[2];
@@ -822,14 +834,12 @@ void ui_p25(const volatile uint8_t *d)
 /* Fs task: the SD database answered for id */
 void ui_dmr_name(uint32_t id, const char *call, const char *name)
 {
-    if (id != dmr_src || call_band < 0) return;
-    if (call_live) dmr_ds(call_band, call, name);
-    call_post();
-    DISP_REFRESH();
+    (void)call; (void)name;                       /* cached now: names_msg looks it up */
+    if (id == dmr_src) call_do(CALL_NAME, 0);
 }
 
 /* YSF: source callsign[10] (space padded), band, DG-ID, FICH DT (0 / 2 V/D = "DN", 3 VW, 1 data) */
-void ui_ysf(const volatile uint8_t *d)
+static void ysf_msg(const volatile uint8_t *d)
 {
     int n = 10, i;
     while (n > 0 && (d[n - 1] == ' ' || d[n - 1] == 0)) n--;
@@ -837,6 +847,11 @@ void ui_ysf(const volatile uint8_t *d)
         char cs[11];
         for (i = 0; i < n; i++) { char c = (char)d[i]; cs[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
         cs[n] = 0;
+        if (lh.live && lh.ysf == 1 && lh.dst == d[11] && n) {          /* another caller (or the first one's name, late) */
+            for (i = 0; i < n && cs[i] == lh.call[i]; i++) ;
+            if (lh.call[0] && (i < n || lh.call[n])) lh_end();
+            else for (i = 0; i <= n; i++) lh.call[i] = cs[i];
+        }
         if (lh.live && (lh.ysf != 1 || lh.dst != d[11])) lh_end();
         if (!lh.live) lh_start(1, d[10] & 1, 0, d[11], 0, cs);
         {   /* UR as the channel's: "YSF10" = DG-ID 10 */
@@ -860,7 +875,7 @@ void ui_ysf(const volatile uint8_t *d)
 }
 
 /* NXDN: src[2] dst[2] (big-endian), group, band, RAN, kind */
-void ui_nxdn(const volatile uint8_t *d)
+static void nxdn_msg(const volatile uint8_t *d)
 {
     uint32_t src = ((uint32_t)d[0] << 8) | d[1], dst = ((uint32_t)d[2] << 8) | d[3];
     int grp = d[4] != 0;
@@ -915,7 +930,7 @@ static void m17_call(const volatile uint8_t *in, char *out)    /* base-40 -> tex
     }
     out[n] = 0;
 }
-void ui_m17(const volatile uint8_t *d)
+static void m17_msg(const volatile uint8_t *d)
 {
     char src[12], dst[12];
     int i, same = 1;
@@ -966,8 +981,6 @@ static uint32_t pg_ric;
  * the stock posting helpers, so the list, the pop-up and the clock belong to the UI task: the DSP-control task only
  * queues them (uq_put), ui_loop_tick runs ui_queue_run. Messages are built here (same layout as c0030404):
  * header {u16 0x10, u16 dest, u32 event, u16 0, u16 len}, payload at +0xC. */
-#define MSG_UI_ALLOC ((int (*)(uint32_t, uint32_t, void **))0xc001c649u)   /* UI pool, no wait */
-#define MSG_SEND_UI  ((void (*)(uint32_t, void *))0xc001c4f3u)              /* to task 0x1a (UI) */
 #define REC_TEMPLATE ((const void *)0xc007f284u)                           /* fresh 0x80-byte record */
 #define REC_STAMP    ((void (*)(uint8_t *))0xc007f7f5u)                    /* timestamp -> rec + 0x13..0x17 */
 #define LIST_DUP     ((int (*)(const uint8_t *))0xc007c905u)               /* 1 = already in the list */
@@ -990,10 +1003,8 @@ void popup_call(uint8_t *dst, const uint8_t *src, uint32_t n)
 
 static uint8_t *ui_msg(uint32_t event, uint32_t len)
 {
-    uint8_t *q = 0;
-    MSG_UI_ALLOC(0x1a, len + 0xc, (void **)&q);
-    MSG_DONE();
-    if (!q || q == (uint8_t *)-1) return 0;
+    uint8_t *q = msg_get(0x1a, len + 0xc, 0);
+    if (!q) return 0;
     *(uint16_t *)q = 0x10; *(uint16_t *)(q + 2) = (uint16_t)(event >> 20); *(uint32_t *)(q + 4) = event;
     *(uint16_t *)(q + 8) = 0; *(uint16_t *)(q + 10) = (uint16_t)len;
     return q;
@@ -1016,7 +1027,7 @@ static void msg_popup(const uint8_t *rec, uint8_t kind)   /* 6 "nM" new message,
         for (i = 0; i < 9; i++) pl[5 + i] = rec[1 + i];
         pl[14] = rec[0x12]; pl[15] = rec[0x16]; pl[16] = rec[0x17];
         for (i = 0; i < 0x43; i++) pl[17 + i] = rec[0x21 + i];
-        MSG_SEND_UI(0x1a, q); MSG_DONE();
+        msg_put(0x1a, q);
     }
 }
 
@@ -1049,19 +1060,18 @@ static void msg_to_aprs(const char *from, int fl, const char *txt, int n, int ot
         UNREAD = (uint8_t)(UNREAD + 1);
         if ((q = ui_msg(0x2102af01u, 4)) != 0) {         /* envelope icon (as c007ce08 -> c002548c(3, flag)) */
             q[0xc] = 3; q[0xd] = (uint8_t)(ICON_MODE == 1 && UNREAD != 0);
-            MSG_SEND_UI(0x1a, q); MSG_DONE();
+            msg_put(0x1a, q);
         }
     }
     msg_popup(rec, other ? 8 : 6);
+    arm_trail(0x42, (uint32_t)n, (uint32_t)other);
     if (!other && !RADIO_BUSY()) {                         /* "new message" beep 0x24 (honours APRS RX Beep) */
-        uint8_t *b = 0;
-        MSG_ALLOC_W(0x10, 4 + 0xc, (void **)&b);
-        MSG_DONE();
-        if (b && b != (uint8_t *)-1) {
+        uint8_t *b = msg_get(0x10, 4 + 0xc, 1);
+        if (b) {
             *(uint16_t *)b = 0x10; *(uint16_t *)(b + 2) = 0xd; *(uint32_t *)(b + 4) = 0xd10001u;
             *(uint16_t *)(b + 8) = 0; *(uint16_t *)(b + 10) = 4;
             b[0xc] = 0x24; b[0xd] = b[0xe] = b[0xf] = 0;
-            MSG_SEND_W(0xd, b); MSG_DONE();
+            msg_put(0xd, b);
         }
     }
 }
@@ -1177,11 +1187,14 @@ static void rubric_news(int r, int slot, const char *txt, int n, int other)     
 /* UI task (pghot.c ui_loop_tick, after every message) */
 void pager_ui_note(void);                               /* pager_tx.c */
 void sd_rubric_tick(void);                              /* sdlook.c */
+void hang_check(int beat);                              /* walk.c, DEBUG=1 */
 void ui_queue_run(void)
 {
+    hang_check(0);
     pager_ui_note();
     sd_rubric_tick();
-    while (uq_rd != uq_wr) {
+    if (call_redo && msg_room(0x10) >= 2560u) call_do(CALL_REDO, 0);   /* half the pool: it fits now */
+    while (uq_rd != uq_wr && msg_room(0x1a) >= 256u) {   /* 1 KB in all, a page takes 128: the rest after these messages */
         uint32_t k = uq_rd % UQ_N;
         if (uq[k].kind == UQ_PAGE || uq[k].kind == UQ_OTHER)
             page_to_aprs(uq[k].ric, uq[k].r, uq[k].t, uq[k].len, uq[k].kind == UQ_OTHER);
@@ -1255,6 +1268,7 @@ extern int pager_rx_band;                       /* pager_tx.c: the band to send 
 static void page_done(void)
 {
     int band = pg_flags & 1, rate = (pg_flags >> 1) & 3;
+    arm_trail(0x41, pg_ric, (uint32_t)pg_flags << 8 | (uint32_t)pg_len);
     if (!pg_len && (!pager_ric() || pager_ric() != pg_ric)) return;   /* tone only: ours alone, noise makes others */
     pager_rx_band = band;
     DISP_REFRESH();
@@ -1303,8 +1317,9 @@ void ui_page(const volatile uint8_t *d)
 }
 
 /* call ended: keep the line as "last heard" */
-void ui_end(void)
+static void end_msg(void)
 {
+    call_redo = 0;
     lh_end();
     ds_end();
     if (call_band < 0 || !call_live) return;
@@ -1320,7 +1335,7 @@ void dual_inactive(void)
     DUAL_INACTIVE();
     REDRAW_BITS(&bits);
     ur_update(bits);
-    if (bits & 0x7F) call_post();     /* active-band elements were redrawn */
+    if (bits & 0x7F) call_do(CALL_SYNC, 0);     /* active-band elements were redrawn */
 }
 
 /* inactive-kind redraw handler for single-band mode (UI task) */
@@ -1349,16 +1364,86 @@ void single_strip(void)
     for (; i < 3; i++) t[2 + i] = ' ';
     t[5] = 0;
     post_text(band ? 10 : 6, t);
-    call_post();
+    call_do(CALL_SYNC, 0);
 }
 
 /* Fs task: the SD database answered for talkgroup id */
 void ui_tg_name(uint32_t id, const char *name)
 {
     (void)name;
-    if (ds.live && call_live && !dmr_pc && id == dmr_dst) {       /* the current call's talkgroup name */
-        const char *c = 0, *n = 0;
-        sd_dmr_lookup(dmr_src, &c, &n);
-        dmr_ds(call_band, c, n);
+    if (!dmr_pc && id == dmr_dst) call_do(CALL_NAME, 0);
+}
+static void names_msg(void)                                       /* the current call again, with the names cached now */
+{
+    const char *c = 0, *n = 0;
+    if (!ds.live || !call_live || call_band < 0 || ds.kind != (dmr_p25 ? 5 : 1)) return;
+    sd_dmr_lookup(dmr_src, &c, &n);
+    dmr_ds(call_band, c, n);
+    call_post();
+    DISP_REFRESH();
+}
+
+static volatile uint8_t call_busy, call_jobs, call_cmd;
+static uint8_t call_dat[16];                                      /* the DSP message left behind (one at most: the last) */
+__attribute__((target("arm"), noinline)) static uint32_t irq_off(void)
+{
+    uint32_t c, m;
+    __asm__ volatile("mrs %0, cpsr\n\torr %1, %0, #0xC0\n\tmsr cpsr_c, %1" : "=r"(c), "=r"(m) :: "memory");
+    return c;
+}
+__attribute__((target("arm"), noinline)) static void irq_back(uint32_t c) { __asm__ volatile("msr cpsr_c, %0" :: "r"(c) : "memory"); }
+
+static void call_show(uint32_t cmd, const uint8_t *m)
+{
+    switch (cmd) {
+    case 0x5A: dmr_msg(m); break;
+    case 0x59: p25_msg(m); break;
+    case 0x5B: ysf_msg(m); break;
+    case 0x5D: nxdn_msg(m); break;
+    default:   m17_msg(m); break;
     }
 }
+
+/* job: one CALL_* bit; CALL_MSG: cmd << 8 and its data */
+static void call_do(uint32_t job, const volatile uint8_t *d)
+{
+    static uint8_t last[16], last_cmd;                            /* the call shown (its holder's alone) */
+    uint32_t c, i, j, cmd;
+    uint8_t m[16];
+    c = irq_off();
+    if (job & CALL_MSG) {
+        for (i = 0; i < 16; i++) call_dat[i] = d[i];
+        call_cmd = (uint8_t)(job >> 8);
+        if (call_jobs & CALL_END) call_jobs = (uint8_t)((call_jobs & ~CALL_END) | CALL_END1);   /* the old call's end first */
+    }
+    call_jobs |= (uint8_t)job;
+    if (call_busy) { irq_back(c); return; }
+    call_busy = 1;
+    while ((j = call_jobs) != 0) {
+        call_jobs = 0; cmd = call_cmd;
+        for (i = 0; i < 16; i++) m[i] = call_dat[i];
+        irq_back(c);
+        if (j & CALL_END1) end_msg();
+        if (j & CALL_MSG) {
+            for (i = 0; i < 16; i++) last[i] = m[i];
+            last_cmd = cmd;
+        }
+        if ((j & CALL_MSG) || ((j & CALL_REDO) && call_redo && call_live)) {
+            call_redo = 0;
+            call_show(last_cmd, last);
+        }
+        if (j & CALL_END) end_msg();
+        if (j & CALL_NAME) names_msg();
+        if (j & CALL_SYNC) { mode_icon_sync(0); mode_icon_sync(1); call_post(); }
+        c = irq_off();
+    }
+    call_busy = 0;
+    irq_back(c);
+}
+/* DSP-control task */
+void ui_dmr(const volatile uint8_t *d)  { call_do(CALL_MSG | 0x5A00u, d); }
+void ui_p25(const volatile uint8_t *d)  { call_do(CALL_MSG | 0x5900u, d); }
+void ui_ysf(const volatile uint8_t *d)  { call_do(CALL_MSG | 0x5B00u, d); }
+void ui_nxdn(const volatile uint8_t *d) { call_do(CALL_MSG | 0x5D00u, d); }
+void ui_m17(const volatile uint8_t *d)  { call_do(CALL_MSG | 0x5F00u, d); }
+void ui_end(void) { call_do(CALL_END, 0); }

@@ -2,7 +2,8 @@
  * Real-time AMBE+2 voice output (see voc.h).
  *
  * AMBE+2 (DMR, YSF, NXDN) = xombe (MIT, ../vocoder/xombe): FEC, parameter decode, concealment and synthesis, each
- * half frame (80 samples) in nine steps (xombe_dec_half_step), one per preparation stage.
+ * half frame (80 samples) in nine steps (xombe_dec_half_step), one per preparation stage; an air frame's FEC and the
+ * enhancement of a voice set are blocks of their own, so a frame takes up to 24 blocks of its 40.
  * P25 (IMBE): imbe.c dequantizes the 88 data bits (TIA-102.BABA) into an MBE model that
  * xombe's model decoder (dec/model.c) smooths, conceals and synthesizes in the same nine steps.
  *
@@ -152,7 +153,14 @@ void voc_push_frame(char fr[4][24])
     q_tail = nt;
 }
 
-/* already-decoded 49-bit AMBE+2 parameter vector (YSF V/D mode 2, NXDN):
+/* before the push of a stream that delivers several air frames at once (NXDN: 4 every 80 ms): the start hold, as with
+   YSF. Without it 10 ms were left to play when the next 4 came, just what preparing a frame takes (5 ms gaps) */
+void voc_hold_start(void)
+{
+    if (!playing && q_head == q_tail && start_hold == 0) start_hold = START_HOLD_PARAMS;
+}
+
+/* already-decoded 49-bit AMBE+2 parameter vector (YSF V/D mode 2):
    skips the DMR 72-bit ECC stage; errs > 3 makes the decoder repeat the last frame */
 void voc_push_params(const char d[49], int errs)
 {

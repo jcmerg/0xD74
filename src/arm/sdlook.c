@@ -32,9 +32,8 @@
 #define TASK_ID     ((uint32_t (*)(void))0xc001d6a3u)
 #define MBOX_OF     ((uint32_t (*)(uint32_t))0xc001d5c1u)                     /* task/address -> mailbox (low byte) */
 #define MSG_POOL    ((uint32_t (*)(uint32_t))0xc001d5fdu)
-#define MSG_ALLOC   ((int (*)(uint32_t, uint32_t, void **))0xc001c613u)
-#define MSG_SEND    ((int (*)(uint32_t, void *))0xc001c4e5u)
-#define MSG_DONE    ((void (*)(void))0xc001ada1u)                              /* called by stock after alloc / send */
+void *msg_get(uint32_t pool, uint32_t size, int spare);                       /* walk.c: never waits, 0 = no room */
+int msg_put(uint32_t dest, void *b);                                          /* 1 = sent */
 #endif
 #define FS_TASK     0x12u
 #define EV_LOOKUP   0x01208001u
@@ -282,14 +281,12 @@ void fs_hook(void *m)
 
 static void *msg_new(uint32_t ev, unsigned payload)
 {
-    msg_hdr_t *q = 0;
-    MSG_ALLOC(MSG_POOL(MBOX_OF(TASK_ID())), sizeof *q + payload, (void **)&q);   /* as stock c003bbb0 */
-    MSG_DONE();
-    if (!q || q == (msg_hdr_t *)-1) return 0;           /* c001c612 reports failure as -1 */
+    msg_hdr_t *q = msg_get(MSG_POOL(MBOX_OF(TASK_ID())), sizeof *q + payload, 1);   /* the caller's pool, as stock c003bbb0 */
+    if (!q) return 0;                                   /* a slow card: the caller must not wait for it */
     q->src = (uint16_t)TASK_ID(); q->dst = FS_TASK; q->ev = ev; q->rsv = 0; q->len = (uint16_t)payload;
     return q;
 }
-static void msg_send(void *q) { MSG_SEND(FS_TASK, q); MSG_DONE(); }
+static int msg_send(void *q) { return msg_put(FS_TASK, q); }
 
 /* rb_state from -> to, interrupts off (the UI and the DSP-control task both tick); 1 = done */
 #ifndef SDLOOK_HOST_TEST
@@ -320,8 +317,7 @@ void sd_rubric_tick(void)
     if (rb_fails && ++skip % 256u) return;
     if (!rb_cas(st, 1)) return;
     q = msg_new(st ? EV_RB_SAVE : EV_RB_LOAD, 4);
-    if (!q) { rb_state = st; return; }
-    msg_send(q);
+    if (!q || !msg_send(q)) rb_state = st;
 }
 /* menu.c rubric_learn (DSP-control task): a name was heard. Unchanged, but something is still not saved (a card that
    failed RB_TRIES times): one more try, after the pause */
@@ -348,7 +344,7 @@ static int lookup(int kind, uint32_t id, const char **a, const char **b)
     if (!q) return 0;
     q->id = id; q->kind = (uint32_t)kind;
     pending_id[kind] = id;
-    msg_send(q);
+    if (!msg_send(q)) pending_id[kind] = 0;
     return 0;
 }
 int sd_dmr_lookup(uint32_t id, const char **call, const char **name) { return lookup(0, id, call, name); }

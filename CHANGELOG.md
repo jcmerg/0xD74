@@ -3,6 +3,22 @@
 Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
 you update: see [Flash](README.md#flash).
 
+## V2.09 (2026-12-24)
+
+### Changed
+- **Less peak load on the DSP** while receiving with the pager receiver on: the heaviest steps of the receivers and of the
+  voice decoder no longer fall into the same 0.5 ms block. Measured with DMR and the pager receiver: 88 % of a block at
+  worst, 93 % before. A block that takes too long is heard as a click.
+
+### Fixed
+- **A possible cause of a frozen radio:** with DMR and the pager receiver on, a radio lost its key beep after 1 to 2 hours
+  and then stopped reacting to keys. The cause is not proven. This version removes the places where our code could wait
+  forever for a free message buffer, and where several tasks could change the call display at the same time. If your radio still
+  freezes, please report the mode and the settings in use.
+- **NXDN receive:** short gaps (5 ms) in the voice, because the next voice frames came with no reserve left. NXDN voice now
+  starts about 30 ms later, as YSF and P25 already do.
+- **Last heard, YSF:** when one caller followed another without a pause, the second one was missing in `LASTHEARD.CSV`.
+
 ## V2.08 (2026-12-24)
 
 ### Added

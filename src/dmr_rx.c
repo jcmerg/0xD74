@@ -616,7 +616,8 @@ void dmr_rx_process(dmr_rx_t *rx, const int16_t *x, int n)
             }
             r[pi] = acc; r[pi + 24] = acc;
             r = &r[pi + 1];                       /* r[0..23] = oldest..newest */
-            if (pi == 23u) {                      /* exact recompute once per ring turn */
+            if (pi == 2u * ph + 3u) {             /* exact recompute once per ring turn, each phase at another symbol: all
+                                                     ten in one 0.5 ms block were a load peak */
                 double s0 = 0, q0 = 0;
                 for (k = 0; k < 24; k++) {
                     s0 += (double)r[k]; q0 += (double)(r[k] * r[k]);

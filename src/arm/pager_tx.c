@@ -65,9 +65,8 @@ int pager_tone(const char *t, int n)
 #define TXING(u)       (PTT_STATE(u) == 2)                  /* 1 = receive (seen on the radio), 2 = TX on */
 #define PTT_STATE(u)   (*(volatile uint8_t *)(0xC235D6B4u + (u) * 8u + 4u))     /* radio unit 1 = A, 2 = B */
 #define KEYREC_PTT     (*(volatile uint8_t *)0xC235A221u)  /* key flow: last state of key 0x19 */
-#define MSG_DONE       ((void (*)(void))0xc001ada1u)
-#define MSG_UI_ALLOC   ((int (*)(uint32_t, uint32_t, void **))0xc001c649u)
-#define MSG_SEND_UI    ((void (*)(uint32_t, void *))0xc001c4f3u)
+void *msg_get(uint32_t pool, uint32_t size, int spare);                     /* walk.c */
+int msg_put(uint32_t dest, void *b);
 #define REC_TEMPLATE   ((const uint8_t *)0xc007f284u)
 #define REC_STAMP      ((void (*)(uint8_t *))0xc007f7f5u)
 #define LIST_ADD       ((int (*)(const uint8_t *))0xc007c869u)               /* 0 = stored */
@@ -122,14 +121,12 @@ static void *pj_ctx;                            /* the UI ctx (as the A/B key ha
 
 static void ab_key(void)                        /* post the A/B key to the UI (it toggles the operation band) */
 {
-    uint8_t *q = 0;
-    MSG_UI_ALLOC(0x1a, 4 + 0xc, (void **)&q);
-    MSG_DONE();
-    if (!q || q == (uint8_t *)-1) return;
+    uint8_t *q = msg_get(0x1a, 4 + 0xc, 0);
+    if (!q) return;
     *(uint16_t *)q = 0x10; *(uint16_t *)(q + 2) = (uint16_t)(EV_AB_KEY >> 20); *(uint32_t *)(q + 4) = EV_AB_KEY;
     *(uint16_t *)(q + 8) = 0; *(uint16_t *)(q + 10) = 4;
     q[12] = q[13] = q[14] = q[15] = 0;
-    MSG_SEND_UI(0x1a, q); MSG_DONE();
+    msg_put(0x1a, q);
 }
 
 /* refused: deny beep, 0x7F (the UI shows the send as failed) */

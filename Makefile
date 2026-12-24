@@ -33,10 +33,11 @@ DEBUG     := 1
 endif
 # DEBUG=1 (and CRASHLOG=1): the ARM also gets the development CAT commands (screenshots with tools/thd74dbg.py, memory
 # writes, keys, SD card; src/arm/catext.c) and the caller-ID diagnostics. The release has only ZV and ZR (read-only),
-# which the codeplug editor and the installer use.
+# which the codeplug editor and the installer use. Also a log of the last steps and a memory read that works while the UI
+# hangs (tools/hangdump.py); if a task hangs, both go to CRASH.LOG by themselves (walk.c hang_check).
 ARM_CAT := $(if $(filter 1,$(DEBUG)),1,0)
 ifeq ($(DEBUG),1)
-ARM_EXTRA += -DCALLERID_DEBUG=1
+ARM_EXTRA += -DCALLERID_DEBUG=1 -DHANG_LOG=1
 endif
 
 all: dsp arm
