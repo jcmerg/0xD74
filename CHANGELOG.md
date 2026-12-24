@@ -1,0 +1,347 @@
+# Changelog
+
+Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
+you update: see [Flash](README.md#flash).
+
+## V2.08 (2026-12-24)
+
+### Added
+- **Build it yourself:** `python3 build.py` builds the firmware in docker. There is no finished firmware to download any more:
+  the voice codecs may be covered by patents in some countries, and this project grants no licence. The codec xombe is fetched
+  from its own project (pinned to v0.1.0).
+- **Your position in YSF (DN) and M17 calls:** new menu 654 **YSF/M17 Position**, `Off` (default) or `On`. It sends the
+  position chosen in 401 My Position at the moment you press PTT, less the digits hidden by 402. Everybody on the reflector can see it.
+- **Transmit YSF in VW** (voice FR mode): new menu 653 **YSF TX**, `DN` (default) or `VW`. The codeplug editor shows and
+  sets it.
+
+### Changed
+- **M17 sounds clearer:** received M17 speech no longer has Codec2's 3 dB bass boost, which made it dull and seem
+  quieter than DMR.
+- **YSF transmits 8 dB louder:** a reflector rated it too quiet. It is now 4 dB below DMR instead of 12, as YSF radios are.
+- **Pager RX (662)** no longer has `Skyper`, which did the same as `On` with your RIC set in 995; a radio set to it is now
+  on `On`. Without a RIC in 995, `On` puts every page in the message list: set a RIC, or use `Monitor`. `Monitor` also
+  shows the news of rubrics you have not selected, as a pop-up only and at most twice per text.
+- **Digital TX Trim (996)** no longer has `Auto`: its measurement was too inexact. The default is 0 Hz, also for a radio set
+  to Auto. If Auto worked for you, note its value before you update and set it by hand.
+
+### Fixed
+- **P25 transmit:** the first words of a call and the speech after a pause were distorted for about 0.1 s.
+- **YSF transmissions broke up at a hotspot** although the signal was strong: menu 996 Auto had learned a wrong frequency
+  trim (−179 Hz) and used it on every channel.
+- **YSF and NXDN transmit swallowed the first word:** the header before the voice is now 0.4 s (YSF, was 1 s) and
+  0.32 s (NXDN, was 0.8 s).
+
+## V2.07 (2026-12-24)
+
+### Added
+- **Full message list:** a page or rubric news that finds no room in the list says `(list full)` in its pop-up, and after
+  sending a page a pop-up tells you that it is not in the list. Nothing is deleted.
+- **Rubric names stay after power-off:** all names heard are kept on the SD card (`RUBRICS.TXT`), so the rubric menus
+  list them right after power-on.
+- **Numeric pages:** a message to `PG208N` goes out as a numeric page (digits only) on sub-RIC A, without your callsign.
+- **Tone-only pages:** a message to `PG208T` with the text `A`, `B`, `C` or `D` sends a page without text on that sub-RIC.
+  Received ones to your own RIC (995) show as `(tone B) 24.12. 13:45:10`.
+
+### Changed
+- **Power-on logo:** only `0xD74` and the cursor on black.
+- **Large call pop-up:** the repeater lines of DMR, YSF, NXDN, M17 and P25 calls showed `DIRECT`. They now show the
+  talkgroup's name (`Worldwide`, else `TG 26299`, or `Private Call`) and the call's details (`TS1 CC1`, `NAC 293`,
+  `DG-ID 10`, `RAN 1`, `CAN 0`), and the message line has the caller's name alone. The small pop-up and the scrolling
+  line are unchanged.
+
+## V2.06 (2026-12-24)
+
+### Added
+- **Codeplug editor:** backups can be deleted, one by one or all, and the dialog says what they contain.
+
+### Fixed
+- **APRS messages to Dutch stations such as `PG5B`** (PG, one digit, one letter A to D) went out as a page (since V2.05).
+  With a sub-RIC, a one-digit RIC now needs a zero: `PG05B`. List entries of V2.05 to or from RIC 1 to 9 still read `PG5B`: do not use Reply or Re-send
+  on them, they would go out as APRS.
+- **Reply to a numeric page** went to sub-RIC A, where pagers show text as digits (since V2.05). Numeric pages now show
+  no letter behind the RIC, and Reply goes to D again.
+- **Codeplug editor:** the radio was written without a backup, and without a word, when the browser could not store it.
+  Now nothing is written until the backup is stored, or saved as a file with a click. Tries that reach no radio no longer push out older backups.
+
+## V2.05 (2026-12-24)
+
+### Added
+- **662 Pager RX: Monitor.** As On, and pages to other RICs show as a pop-up marked `oM` (other message), without a beep
+  and without an entry in the message list. The codeplug editor shows and sets it.
+- **Sub-RIC of a page:** `PG208B` sends to sub-RIC B (A to D, none = D as before); a 7-digit RIC then without the G,
+  `P1234567B`. Received pages show the sub-RIC behind the RIC, and Reply answers on it.
+- Pages sent from the radio are written to `PAGES.CSV` too, with the type `sent`.
+
+## V2.04 (2026-12-24)
+
+### Added
+- **POCSAG pages from the radio:** an APRS message to `PG<RIC>` (or Reply on a received page) is sent as an
+  alphanumeric page on the band the last page came in on, once, instead of APRS. New menus **660 Pager TX Rate**
+  (512 / 1200 / 2400 bit/s) and **661 Pager TX Call** (your callsign in front of the text, On / Off). The codeplug
+  editor shows and sets both.
+- **Pager RX switch, Skyper rubrics and DAPNET clock** in new submenus Digital → Pager (66x) and Rubrics (67x):
+  **662 Pager RX** (Off / On / Named: only on memories named `PG…` / `POCSAG…` / Skyper: only the own RIC and the
+  selected rubrics in the list), **663 Pager Clock** (sets the clock from RIC 2504), **670–679 Rubric 1–10** (the
+  menus list the rubrics whose name was heard on RIC 4512; news from RIC 4520 in the message list, one entry per
+  slot, repeats ignored, a change replaces the entry). The codeplug editor shows and sets them.
+- **Pager hotspot in the MMDVM hotspot mode (997):** MMDVMHost with POCSAG on and DAPNETGateway send POCSAG pages
+  through the radio over USB (MMDVM `0x50`, 1200 bit/s, preamble and idle fill by the radio). Band A is tuned to the
+  POCSAG frequency in FM, tone and shift off, the stock way (as CAT FO applies a record), and goes back to its
+  D-STAR channel after the burst, also when the host goes away (10 s after the last batch); a VFO tuned by hand since
+  is left alone. It is not retuned while PTT is pressed. A D-STAR call from the host right after a burst waits until
+  band A is back in DV (up to 5 s). With band B as the PTT band the radio takes no pages.
+- A page sent from the radio on an NFM VFO band goes out in FM and the band returns to NFM after it.
+
+### Changed
+- A received page no longer draws its own `PG …` line on the band: it shows only as the stock APRS message pop-up,
+  as an APRS message does.
+
+### Fixed
+- **Pager pop-up:** the top line (where the clock is) showed only "nM" for a page; it now shows the sender, `PG` and
+  the RIC, as an APRS message shows its sender.
+
+## V2.03 (2026-12-23)
+
+### Added
+- **Menu 652 DMR OVCM** (Off / On, default Off): with On, DMR calls that have OVCM set (open voice channel mode)
+  pass the TG filter of menu 651. The codeplug editor shows and sets it.
+
+### Fixed
+- **DMR on a repeater or duplex hotspot with traffic on both timeslots:** the embedded LC (who calls whom, sent
+  across a call's voice bursts) of the two slots got mixed, so neither came through. A call joined after its header
+  stayed unknown, and with a TG or private-call filter it stayed muted (for example the parrot's answer to a private
+  call while the other slot was busy). Each slot now has its own.
+
+## V2.02 (2026-12-22)
+
+### Added
+- **Codeplug editor in the browser** (`editor/web/`, attached to the release as `0xd74-editor.html`): the same editor without Python or a server. It talks to the
+  radio over USB with Web Serial (Chrome or Edge on a desktop computer). `0xd74-editor.html` holds the whole editor in
+  one file that opens with a double click. Backups before writing are kept in the browser (the last 10, under
+  **Backups**, each one can be downloaded). Frequencies may be typed with a decimal
+  comma. Tests check it against `editor/codeplug.py`.
+
+### Removed
+- **The Python codeplug editor** (`editor/editor.py`, its page and `make editor`): the browser editor replaces it.
+  `editor/codeplug.py` and its tests stay, as the reference the browser editor is checked against.
+
+### Changed
+- **The release no longer has the development CAT commands** (screenshots, memory writes, key presses, SD-card
+  access over USB) or the caller-ID diagnostics. It keeps `ZV` and `ZR` (read-only), which the codeplug editor and
+  the installer need. `make DEBUG=1` and `make CRASHLOG=1` builds still have them all.
+- Code cleanup: the unused D-STAR transcoder path, the old call line and options no build used are gone; comments
+  describe the code as it is now. README updated to V2.01.
+- **Credits** corrected: mbelib and mbelib-neo are gone entirely; the speech AGC is a port of urfd-ng tcd's AGC.
+  `src/vocoder/xombe/SOURCE` lists every changed xombe file.
+- **Build:** `tools/l1p_check.py` now tells a call inside a loop from a single call, and a release or crash-log
+  DSP build fails when a call in a loop shares L1P cache lines with its caller. The divisions in Codec2's loops and
+  xombe's per-sample high-pass are inline now, so where the linker puts them no longer matters.
+
+### Fixed
+- **Quick re-key on TS1** (PTT again within 1 s) could be timed up to 72 symbols off.
+- The DSP's frequency-offset report for the auto trim shared a cache line with settings the ARM writes; writing it
+  back could in rare cases restore an old copy of those settings. It now has a cache line of its own.
+
+## V2.01 (2026-12-22)
+
+### Changed
+- **New name: 0xD74.** The project continues on its own as 0xD74 (based on OpenD74, still GPL-2.0-or-later), with a
+  new power-on logo. Versions continue at V2.01 (Kenwood never released a V2 for the TH-D74, so the
+  programming-mode screen can't mistake it for stock firmware); the last OpenD74 release was V0.08b.
+  The patch file is now `firmware/0xd74.patch`, the images `build/0xd74_dsp.bin` and `build/0xd74_fw.bin`.
+  The installer accepts radios running OpenD74 as before.
+- **DMR timeslot in the call display, always.** UR shows the received talkgroup or ID with its timeslot. When the
+  slot does not fit in the 8-character UR field (5+ digit talkgroups, private calls), it leads the message line:
+  `TS1 Name (…)`. A simplex hotspot sends no CACH; its calls show TS2, the only slot MMDVMHost uses in simplex. A slot
+  not yet known when the call starts is filled in within 1.5 s.
+- **P25: own IMBE error correction and dequantization** (TIA-102.BABA) in place of the mbelib port; mbelib is no
+  longer part of OpenD74. One step size in mbelib's table was wrong (L = 23, G5: 0.068 instead of 0.058, checked
+  against two other decoders): P25 voices with 23 harmonics now decode and encode with the standard's value.
+- **P25 receive timing.** The IMBE decode is about a third of its former cost, and the voice decoder's start of a
+  call runs in a step of its own: no DSP block runs late any more during P25 receive (worst block 125k cycles, was
+  152k, budget 139k).
+- **DSP built with TI's C6000 compiler only** (GCC is gone from the build), v8.5.0.LTS: faster vocoders, TI's
+  DSPLIB FFT and MATHLIB sines. See [Build](README.md#build).
+- **DMR, YSF, NXDN and P25 transmit: new voice encoder.** xombe's AMBE+2 encoder now works straight from the
+  microphone, in steps inside the DSP's time budget, instead of transcoding the stock D-STAR encoder's frames; P25
+  re-quantizes its voice model as IMBE. Clearer than before.
+- **Faster TX encoder:** its voicing fits, pitch refinement and pitch errors take a quarter to a third fewer cycles
+  (restrict pointers, division without a helper call, a paired real-FFT post-pass), with bit-identical output. Half
+  as many DSP blocks run late while transmitting. No transmit block goes over the DSP's 0.5 ms budget any more
+  (worst 123k cycles, was 145k-165k): the encoder's start is spread over the blocks after the key-up, and its steps
+  are scheduled by each part's worst cost instead of an average.
+- **SD card: all files in `/KENWOOD/TH-D74/0XD74/`** (was `DMR/`). `USERS.DB` and `TGS.DB` are still found in the
+  old folder; move them when convenient.
+- Source tree `dmr/` renamed to `src/` (it holds every mode).
+
+### Fixed
+- **Transmitting on TS2 while someone talks on TS1** often failed: the hotspot heard the call on TS1 or not at all.
+  The receivers kept decoding during our own transmission and delayed the transmitter, which then lost up to 41
+  blocks (100 symbols) per call. The receivers now pause while we transmit in any digital mode (as M17 already did).
+- **Auto digital TX trim (menu 996) learned a wrong value** (+1320 Hz once, after which the hotspot ignored every
+  key-up). It now learns only from the band you transmit on, ignores values beyond ±1000 Hz, and stores a value
+  only after three measurements in a row agree within 150 Hz.
+- **MMDVM hotspot mode in dual band:** a host call could be refused when band B had been handled last by the radio
+  (the check asked for the last-handled band instead of the PTT band).
+- **DMR call display no longer flips** between two calls when both timeslots are busy: the call shown keeps the
+  display while it lasts.
+- **No crack in the speaker at PTT** while someone is talking: the received voice fades out over 4 ms.
+- **No crackle or missed frames on transmit** with the TI build (a compiler option slowed the encoder down).
+
+### Added
+- **Crash-log build** (`make CRASHLOG=1`): after a reset, what ran before it is written to
+  `/KENWOOD/TH-D74/0XD74/CRASH.LOG` on the microSD.
+
+## V0.08b (2026-12-20)
+
+### Added
+- **Received calls in the stock D-STAR call display.** DMR, YSF, NXDN, P25 and M17 calls now appear just like a
+  D-STAR call, with the caller, the UR field and a message line, in DV and DR. They also go into the radio's RX history.
+  - DMR UR shows the talkgroup with its timeslot, e.g. `TG91/1`. The message line shows the name and the talkgroup
+    name, e.g. `Name (WORLD-WIDE)`.
+  - YSF shows `YSF` and the DG-ID, with the mode: `DG-ID 10 (DN)` / `(VW)`.
+  - NXDN shows the RAN, P25 the NAC, M17 the CAN.
+  - The old OpenD74 caller-ID line is gone (the pager line stays).
+- **Mode icons** DMR, YSF, NXD, M17 and P25 in place of DV/DR while one of these calls is on the band, or while UR
+  selects the mode.
+- **YSF Voice/Fullrate (VW) receive**, next to DN.
+- **Voice AGC** for the digital modes (menu 650: Off, Low, Normal, High; default Normal).
+- **DMR RX filter** (menu 651: TG Filter, TS Filter, TG+TS Filter, Monitor; default Monitor). TG Filter plays only
+  the talkgroup in UR, TS Filter only its timeslot. Late entry uses the embedded LC.
+
+### Changed
+- **AMBE+2 transmit now uses xombe's D-STAR → AMBE+2 transcoder** (MIT) in place of mbelib-neo. mbelib-neo is no longer
+  part of OpenD74. P25 receive is played by xombe as well.
+- **YSF transmits 12 dB lower than DMR.** YSF radios play the same voice frame louder than DMR radios, so YSF sounded
+  far too loud. Measured against a Yaesu radio's own transmission (same speaker, decoded at the hotspot).
+- **Yaesu radios now show the caller's callsign on YSF.** They show it only when the call also carries a radio ID and
+  a data record, so OpenD74 now sends both (the radio ID is made from your callsign). Tested with a Yaesu radio.
+- Key beeps during a call now come from the stock tone generator, at the menu Beep Volume, as in D-STAR.
+- **Digital voice now goes into the stock mixer like D-STAR audio.** The volume knob, the A/B balance and the other
+  band work as for D-STAR: an FM call on band A stays audible while a digital call plays on band B. The level matches
+  D-STAR.
+
+### Fixed
+- After switching DV → DR during a call, the call stayed muted until the next one.
+- **Menu 617 FM Auto Det. on DV no longer needs to be on.** With it off, DMR, YSF, NXDN, M17 and P25 calls on a DV
+  channel used to decode but play silently. OpenD74 now opens the band's audio itself during the call.
+- YSF voice quality (likely OpenD74 issue #7): xombe decoder, AGC, VW frames.
+- **Short dropouts with Battery Saver on** (S-meter and busy LED collapsing during DMR/YSF/NXDN/M17/P25 traffic). The
+  stock counts a carrier on a DV/DR band as idle after 2 s without D-STAR sync and put the radio to sleep. A carrier on
+  a band set to one of our modes now counts as busy, as on FM.
+- A short "pip" at the start of a YSF call (the 4FSK noise before the first voice frame), heard in dual band.
+- Turning the channel knob no longer makes digital voice louder.
+- The mode icon of a DR band no longer falls back to DR at the end of a call when UR selects one of our modes.
+- Lower DSP load during digital voice (the voice AGC runs from fast internal memory).
+- **Crackling in quiet passages and at the start and end of DMR and YSF overs.** The voice output dropped to exact
+  digital zero there, and the speaker path crackled each time it did. Our voice now keeps an inaudible noise floor, as
+  D-STAR does. It also enters the speaker only after the amplifier has powered up and leaves before it powers down.
+- **Cleaner DMR, YSF, NXDN and P25 transmissions**: the AMBE+2 transcoder's work is spread more evenly, so the
+  transmit signal no longer comes out late about fifty times a second.
+- **M17 transmissions broke up at an MMDVM hotspot** (dropouts after a second, garbled echo): the AMBE+2 transcoder
+  kept running during M17 transmit, on top of the Codec2 encoder, and the DSP ran out of time.
+- **M17 was far too quiet with the Voice AGC on, and loud stations clipped.** The AGC now aims at the same speaker
+  level for Codec2 as for AMBE+2, and the Codec2 output has headroom.
+
+## Codeplug editor hotfix: Windows (2026-12-18)
+
+The firmware is still V0.07b.
+
+- **The editor now finds the radio on Windows.** It looked only for macOS and Linux port names, so on Windows it always
+  said "No radio found". Now it finds the radio by its USB ID, the same way `install.py` does, on every system.
+  Start it on Windows with `.venv\Scripts\python editor\editor.py`.
+- If another program (MCP-D74, a terminal) has the port open on Windows, the editor now says so.
+
+## Codeplug editor: the whole codeplug (2026-12-18)
+
+The firmware is still V0.07b. This is the editor on your computer (`make editor`).
+
+- **Everything the radio stores, not just channels:** scan limits, the priority and call channels, group names, every
+  menu setting by its menu number, your MY callsigns and TX messages, the D-STAR callsign list and repeater list, DTMF
+  and EchoLink memories, APRS phrases and status texts, and the FM radio memories. See
+  [Codeplug editor](README.md#codeplug-editor).
+- **Safer writes.** Settings share storage with values the radio changes by itself, so the editor writes only the bytes
+  you changed. It checks the repeater and callsign lists before every write, because the radio would empty or erase a
+  list with broken links.
+- Tested on a TH-D74A: one change of each kind written, then read back and checked on the radio's own screens.
+
+## V0.07b (2026-12-18)
+
+### Added
+- **Standalone APRS digipeater** (OpenD74 issue #5): Digipeat(MyCall), UIcheck, UIdigipeat with up to four
+  aliases, UIflood with ID / NOID / First substitution, and UItrace, in APRS menu 590–598. It
+  keeps a duplicate check, and sends through the stock APRS transmitter. See
+  [APRS digipeater](README.md#aprs-digipeater). Tested on the air with UIdigipeat, UItrace and the duplicate check;
+  the rest by host tests.
+
+### Fixed
+- **The flashing tool could pick a programming key the radio ignores.** Some images can't be sent with every key. The
+  tool then fell back to a key the radio acknowledges but then ignores, so the flash stopped with "no answer" before
+  anything was erased. It now uses only the three keys that work, and `make` checks every image it builds.
+
+### Tools
+- `tools/aprs_gen.py` and `tools/aprs_demod.py`: make APRS test packets for a HackRF or a sound card, and decode
+  captures.
+- `tools/dstar_rf.py`: decodes a D-STAR key-up from a HackRF capture (header, checksum, voice frame sync).
+
+The digipeater starts with every function off.
+
+## Installer (2026-12-17)
+
+The firmware is still V0.06b.
+
+- **Installer** (`python3 install.py`): give it Kenwood's V1.11 updater and it guides you through the whole installation. No
+  compilers needed. `--stock` puts Kenwood's firmware back.
+- The flashing tool tries again when the radio misses the first command, and says what to do if it can't connect.
+
+## V0.06b (2026-12-17)
+
+### Check this before you update
+- **The radio now respects DMR color codes.** Earlier versions played any color code and always transmitted on 1. If your
+  repeater or hotspot uses another code, set it (menu 992 or the channel name), or the radio will stay silent on it.
+- **Set your DMR ID** in menu 993 if you have not. The radio no longer transmits DMR without one. Earlier versions fell back
+  to a test ID that was built in, so calls from a radio without an ID went out under someone else's.
+- **Set menu 112 Mic Sensitivity to Medium** if you had turned it up for DMR, YSF or NXDN. These modes used to be sent
+  6 dB too quiet.
+
+### Added
+- **DMR color code**, 0 to 15: menu 992 for the whole radio, or `CC7` in a memory name for one channel. `TS1` / `TS2` in
+  the name sets the timeslot. The UR line shows the code when it is not 1.
+- **Codeplug editor** (`make editor`): reads the radio over USB, edits channels of every mode with their own fields,
+  backs up, writes and checks them. See [Codeplug editor](README.md#codeplug-editor).
+- **MMDVM terminal mode for YSF, P25, DMR and NXDN**, besides D-STAR. YSF and P25 are tested with parrots. DMR and NXDN
+  are not tested yet.
+
+### Fixed
+- **Voice levels.** DMR, YSF and NXDN are transmitted 6 dB louder, at the level of the microphone. Received voice in these
+  modes was about 17 dB too loud and clipped, because one gain term came out wrong on the DSP; it is now clean, and about as
+  loud as FM over the air and as D-STAR in terminal mode.
+- **DMR calls in single-band mode** woke the hotspot but never sent the call.
+- **Freezes during terminal-mode key-ups**, most likely. Seen in test builds: the serial task's stack was too small, and
+  sending to a slow host could block. No freeze in about 30 key-ups since.
+- Typing 999 in the menu opens Reset again, not P25 NAC.
+
+### Known issues
+- The display may stay dark when you key up in terminal mode in the new modes.
+- Keep menu 617 FM Auto Det. on DV on, or received digital voice can be silent.
+
+## V0.05b (2026-12-14)
+- **MMDVM hotspot mode** (menu 997): the radio is the RF side of a D-STAR hotspot.
+
+## V0.04b (2026-12-13)
+- **MMDVM terminal mode** for D-STAR (menu 997), over USB and Bluetooth, with the
+  transmitter off.
+
+## V0.03b (2026-12-13)
+- **Dual D-STAR receive**: both bands decode D-STAR at the same time.
+
+## V0.02b (2026-12-13)
+- **P25 Phase 1** receive and transmit, with group and unit calls.
+- Menu 998 P25 NAC, automatic or fixed.
+- **DMR walks the repeater** with one PTT press, with talk-permit and deny beeps. Menu 997 chooses duplex or simplex.
+- **Automatic digital TX trim** (menu 996).
+- Stock beeps are heard on digital channels, and the display stays lit while transmitting.
+
+## V0.01b (2026-12-12)
+- First public version: DMR, YSF, NXDN48 and M17 receive and transmit, POCSAG pager receive, caller ID, per-channel
+  receive modes, UR-field targets, SD-card names and logs, power-on logo, flashing tool.

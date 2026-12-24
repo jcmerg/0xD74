@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>0xD74 codeplug</title>
+<style>
+:root { color-scheme: light dark;
+  --bg: light-dark(#f4f5f2, #14171a); --panel: light-dark(#ffffff, #1c2024); --line: light-dark(#d9dcd5, #30363c);
+  --text: light-dark(#1b1f22, #e8eae6); --dim: light-dark(#5c656b, #9aa4aa); --accent: light-dark(#0b6b4f, #5fd0a5);
+  --on-accent: light-dark(#ffffff, #0c1613); --warn: light-dark(#8a4b00, #f0b35c); --warn-bg: light-dark(#fff2dc, #35290f);
+  --hover: light-dark(#eef1ec, #242a2f); }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { font-size: 18px; margin: 0; }
+.tag { font-size: 12px; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 1px 7px; }
+#source { color: var(--dim); margin-right: auto; }
+button, select, input[type=search] { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; min-height: 36px; }
+button { cursor: pointer; } button:hover:not(:disabled) { background: var(--hover); } button:disabled { opacity: .5; cursor: default; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.main:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main { padding: 16px 20px 40px; }
+#msg { margin: 0 0 14px; padding: 10px 14px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
+progress { width: 220px; accent-color: var(--accent); }
+[role=tablist] { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 14px; }
+[role=tab] { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; padding: 8px 14px; }
+[role=tab][aria-selected=true] { border-color: var(--accent); font-weight: 600; }
+.bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.bar input[type=search] { width: min(300px, 100%); } #count { color: var(--dim); margin-left: auto; }
+.wrap { overflow: auto; max-height: calc(100vh - 235px); min-height: 240px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+thead th { position: sticky; top: 0; background: var(--panel); font-size: 13px; color: var(--dim); z-index: 1; box-shadow: 0 1px 0 var(--line); }
+tbody tr:hover { background: var(--hover); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.mode { font-weight: 600; } .own .mode { color: var(--accent); }
+.dim { color: var(--dim); } td input.cell { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; width: 16em; } td.note { white-space: normal; min-width: 260px; color: var(--warn); }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 0; max-width: 760px; margin: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+dt, dd { margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); } dt { color: var(--dim); } dd { font-variant-numeric: tabular-nums; }
+dl > :nth-last-child(-n+2) { border-bottom: 0; }
+.start { max-width: 560px; margin: 10vh auto; } .start h2 { margin: 0 0 8px; font-size: 22px; }
+dialog { color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 20px 22px; width: min(620px, 94vw); }
+dialog::backdrop { background: rgb(0 0 0 / .5); } dialog h2 { margin: 0 0 12px; font-size: 19px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px 16px; }
+.grid label { display: grid; gap: 4px; font-size: 13px; color: var(--dim); } .grid input:not([type=checkbox]), .grid select { color: var(--text); font: inherit; font-size: 15px; width: 100%; min-height: 36px; padding: 6px 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+.grid input[readonly] { color: var(--dim); }
+.grid label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 15px; align-self: end; min-height: 36px; }
+footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; } footer span { flex: 1; }
+.err { margin: 0 0 12px; padding: 8px 12px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
+#wlist { max-height: 40vh; overflow: auto; padding-left: 20px; }
+#msg.good { background: var(--hover); color: var(--accent); }
+td button.ch { border: 0; background: none; padding: 2px 4px; min-height: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
+tbody tr[data-n] { cursor: pointer; } tr.edited td:first-child { box-shadow: inset 4px 0 0 var(--accent); }
+[hidden] { display: none !important; }
+#setl table { table-layout: fixed; } #setl td:first-child { width: 4.5em; } #setl td:nth-child(2) { width: 15em; white-space: normal; } #setl td:nth-child(3) { white-space: normal; } #setl td:last-child { width: 6em; }
+h3 { font-size: 16px; margin: 22px 0 8px; } h3:first-child { margin-top: 0; } .lnote { margin: -4px 0 8px; font-size: 13px; }
+td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .lists .wrap { max-height: none; min-height: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>0xD74 codeplug</h1><span id="source"></span>
+  <progress id="prog" max="1" value="0" hidden aria-label="Reading the radio"></progress>
+  <button id="connect">Connect radio</button>
+  <button id="read" class="main">Read radio</button>
+  <button id="write" disabled>Write to radio</button>
+  <button id="open">Open file</button><input id="file" type="file" hidden>
+  <button id="save" disabled>Save codeplug</button>
+  <button id="csv" disabled>Export CSV</button>
+  <button id="backups">Backups</button>
+  <label class="tag" id="lshow" hidden><input type="checkbox" id="show"> Show my callsign and IDs</label>
+</header>
+<main>
+  <p id="msg" role="alert" hidden></p>
+  <p id="again" hidden><button id="keep" class="main">Read again and keep my changes</button></p>
+  <p id="nobak" hidden><button id="bakwrite" class="main">Save backup as a file and write</button></p>
+  <section class="start" id="start">
+    <h2>Read your radio to begin</h2>
+    <p>Connect the TH-D74 with USB and turn it on normally, then choose <b>Read radio</b>. The browser asks which device to use: choose the TH-D74. It takes about ten seconds. You can also open a codeplug you saved here before.</p>
+    <p class="dim">Nothing on the radio changes until you choose Write to radio. The editor runs in this page only: your codeplug is not sent anywhere.</p>
+    <p class="dim">It needs Chrome or Edge on a desktop computer to reach the radio (Web Serial).</p>
+  </section>
+  <div id="data" hidden>
+    <div role="tablist"><button role="tab" id="t-ch" aria-controls="p-ch" aria-selected="true">Channels</button><button role="tab" id="t-sc" aria-controls="p-sc" aria-selected="false" tabindex="-1">Scan &amp; call</button><button role="tab" id="t-grp" aria-controls="p-grp" aria-selected="false" tabindex="-1">Groups</button><button role="tab" id="t-dst" aria-controls="p-dst" aria-selected="false" tabindex="-1">My D-STAR</button><button role="tab" id="t-csl" aria-controls="p-csl" aria-selected="false" tabindex="-1">Callsign list</button><button role="tab" id="t-rpt" aria-controls="p-rpt" aria-selected="false" tabindex="-1">Repeater list</button><button role="tab" id="t-aprs" aria-controls="p-aprs" aria-selected="false" tabindex="-1">APRS</button><button role="tab" id="t-dtmf" aria-controls="p-dtmf" aria-selected="false" tabindex="-1">DTMF</button><button role="tab" id="t-fm" aria-controls="p-fm" aria-selected="false" tabindex="-1">FM radio</button><button role="tab" id="t-set" aria-controls="p-set" aria-selected="false" tabindex="-1">Settings</button></div>
+    <section id="p-ch" role="tabpanel" aria-labelledby="t-ch">
+      <div class="bar">
+        <input type="search" id="q" placeholder="Search name, frequency, UR" aria-label="Search channels">
+        <select id="fmode" aria-label="Mode"></select><select id="fgroup" aria-label="Group"></select>
+        <label id="lwarn"><input type="checkbox" id="fwarn"> With notes only</label>
+        <button id="add">Add channel</button>
+        <span id="count" aria-live="polite"></span>
+      </div>
+      <div class="wrap" tabindex="0" role="region" aria-label="Channel table"><table>
+        <thead><tr><th class="num">Ch</th><th>Name</th><th class="num">Receive MHz</th><th class="num">Transmit MHz</th><th>Mode</th><th>Calls</th><th>Timeslot</th><th>Color code</th><th>Tone</th><th>Group</th><th>Scan</th><th>Notes</th></tr></thead>
+        <tbody id="rows"></tbody></table></div>
+    </section>
+    <section id="p-sc" role="tabpanel" aria-labelledby="t-sc" hidden>
+      <p class="dim">Program scan limits (L0/U0 to L49/U49: scan from L to U), the priority channel and the call channels. Choose one to set it. The weather channels are set at the factory and are shown only.</p>
+      <div class="wrap" role="region" aria-label="Scan and call channels"><table>
+        <thead><tr><th>Channel</th><th>Name</th><th class="num">Receive MHz</th><th>Mode</th><th></th></tr></thead>
+        <tbody id="srows"></tbody></table></div>
+    </section>
+    <section id="p-grp" role="tabpanel" aria-labelledby="t-grp" hidden>
+      <p class="dim">Memory groups 0 to 29. A name is up to 16 characters; an empty name goes back to the radio's GRP-n.</p>
+      <div class="wrap" role="region" aria-label="Group names"><table>
+        <thead><tr><th class="num">Group</th><th>Name</th><th class="num">Channels</th><th></th></tr></thead>
+        <tbody id="grows"></tbody></table></div>
+      <div data-lists="Groups"></div>
+    </section>
+    <section id="p-dst" role="tabpanel" aria-labelledby="t-dst" hidden>
+      <p class="dim">Your own D-STAR callsign and TX message, sent in every call. To store reflectors or other stations to call, use the <b>Callsign list</b> tab.</p>
+      <div data-lists="D-STAR"></div></section>
+    <section id="p-csl" role="tabpanel" aria-labelledby="t-csl" hidden>
+      <div class="lists">
+        <h3>Callsign list</h3>
+        <p class="dim lnote">Stations and reflectors you call (UR calls), picked on the radio from its callsign list, in this order. Each callsign once; up to 300. <span id="cslerr" class="err" hidden></span></p>
+        <div class="wrap"><table><thead><tr><th class="num">#</th><th>Name</th><th>Callsign</th><th>Comment</th><th></th></tr></thead><tbody id="crows"></tbody></table></div>
+        <p><button id="cadd">Add callsign</button> <button id="cundo" hidden>Undo callsign list changes</button></p>
+      </div>
+    </section>
+    <section id="p-rpt" role="tabpanel" aria-labelledby="t-rpt" hidden>
+      <div class="lists">
+        <h3>Repeater list</h3>
+        <p class="dim lnote">The radio's D-STAR repeater list, used in DR mode, in this order; up to 1500. These are not memory channels: a memory channel named after a repeater is edited on the Channels tab. <span id="rpterr" class="err" hidden></span></p>
+        <div class="bar"><input type="search" id="rq" placeholder="Search name, call, frequency, place" aria-label="Search repeaters">
+          <button id="radd">Add repeater</button><button id="rundo" hidden>Undo repeater list changes</button><span id="rcount" class="dim"></span></div>
+        <div class="wrap"><table><thead><tr><th class="num">#</th><th>Name</th><th>Sub name</th><th>Callsign</th><th>Gateway</th><th class="num">MHz</th><th>Duplex</th><th>Area</th><th>Skip</th><th></th></tr></thead><tbody id="rrows"></tbody></table></div>
+        <h3>Repeater groups</h3>
+        <p class="dim lnote">Names the repeater list is grouped by on the radio. <button id="nundo" hidden>Undo name changes</button></p>
+        <div id="rnames" class="grid"></div>
+      </div>
+    </section>
+    <section id="p-aprs" role="tabpanel" aria-labelledby="t-aprs" hidden><div data-lists="APRS"></div></section>
+    <section id="p-dtmf" role="tabpanel" aria-labelledby="t-dtmf" hidden><div data-lists="DTMF"></div></section>
+    <section id="p-fm" role="tabpanel" aria-labelledby="t-fm" hidden><div data-lists="FM radio"></div></section>
+    <section id="p-set" role="tabpanel" aria-labelledby="t-set" hidden>
+      <div class="bar"><input type="search" id="sq" placeholder="Search: a menu number or a word" aria-label="Search settings">
+        <label><input type="checkbox" id="schg"> Changed only</label><span class="dim">Numbers are the radio's menu numbers.</span></div>
+      <div id="setl" class="lists"></div>
+    </section>
+  </div>
+</main>
+<dialog id="dlg" aria-labelledby="dt"><form id="f" novalidate>
+  <h2 id="dt"></h2><p class="err" id="ferr" role="alert" hidden></p>
+  <div class="grid">
+    <label id="lnum">Channel<input name="n" inputmode="numeric" maxlength="4" required></label>
+    <label>Name<input name="name" maxlength="16" autocomplete="off"></label>
+    <label>Receive MHz<input name="freq" inputmode="decimal" autocomplete="off" placeholder="438.725"></label>
+    <label>Transmit shift<select name="shift"><option value="">None (same frequency)</option><option value="-">Down (−)</option><option value="+">Up (+)</option></select></label>
+    <label data-if="shift">Offset MHz<input name="offset" inputmode="decimal" autocomplete="off" placeholder="5"></label>
+    <label>Mode<select name="mode"><option>FM</option><option>NFM</option><option>AM</option><option>LSB</option><option>USB</option><option>CW</option><option>D-STAR</option><option>DMR</option><option>YSF</option><option>NXDN</option><option>M17</option><option>P25</option></select></label>
+    <label data-m="DMR NXDN P25">Call type<select name="private"><option value="">Group</option><option value="1">Private</option></select></label>
+    <label data-m="DMR NXDN P25 M17"><span id="tl">Talkgroup</span><input name="target" autocomplete="off"></label>
+    <label data-m="DMR">Timeslot<select name="slot"><option>2</option><option>1</option></select></label>
+    <label data-m="DMR">Color code<select name="cc"></select></label>
+    <label data-m="NXDN">RAN<input name="ran" inputmode="numeric" maxlength="2"></label>
+    <label data-m="YSF">DG-ID (0 = all)<input name="dgid" inputmode="numeric" maxlength="2"></label>
+    <label data-m="D-STAR">UR call<input name="ur" maxlength="8" autocomplete="off"></label>
+    <label data-m="D-STAR">Call goes<select name="path"><option value="repeater">Through a repeater or hotspot</option><option value="direct">Direct, radio to radio</option></select></label>
+    <label data-m="D-STAR" data-rpt>RPT1 (its callsign and module)<input name="rpt1" maxlength="8" autocomplete="off"></label>
+    <label data-m="D-STAR" data-rpt>RPT2 (gateway, usually G)<input name="rpt2" maxlength="8" autocomplete="off"></label>
+    <label data-m="FM NFM">Tone<select name="tone"></select></label>
+    <label data-mem>Group<select name="group"></select></label>
+    <label class="check" data-mem><input type="checkbox" name="skip"> Skip when scanning</label>
+  </div>
+  <p class="dim" data-m="DMR">The radio keeps the color code in the name, as <b>CC7</b>. The editor adds it for you.</p>
+  <footer><button type="button" id="del">Delete channel</button><button type="button" id="undo">Undo changes</button><span></span><button type="button" id="cancel">Cancel</button><button class="main" type="submit">Save</button></footer>
+</form></dialog>
+<dialog id="rdlg" aria-labelledby="rt"><form id="rf" novalidate>
+  <h2 id="rt"></h2><p class="err" id="rerr" role="alert" hidden></p>
+  <div class="grid">
+    <label>Name<input name="name" maxlength="16" autocomplete="off"></label>
+    <label>Sub name<input name="sub" maxlength="16" autocomplete="off"></label>
+    <label>Callsign with module<input name="call" maxlength="8" autocomplete="off" placeholder="N0CALL B"></label>
+    <label>Gateway<input name="gw" maxlength="8" autocomplete="off" placeholder="N0CALL G"></label>
+    <label>Frequency MHz<input name="freq" inputmode="decimal" autocomplete="off"></label>
+    <label>Duplex<select name="duplex"><option value="0">Off (simplex)</option><option value="1">Minus</option><option value="2">Plus</option></select></label>
+    <label data-dup>Offset MHz<input name="offset" inputmode="decimal" autocomplete="off"></label>
+    <label>Position<select name="acc"><option value="0">Not set</option><option value="1">Approximate</option><option value="2">Exact</option></select></label>
+    <label data-pos>Latitude<input name="lat" autocomplete="off" placeholder="48 10.4630 N"></label>
+    <label data-pos>Longitude<input name="lon" autocomplete="off" placeholder="11 33.2950 E"></label>
+    <label>Time zone<select name="utc"></select></label>
+    <label>Continent<select name="continent"></select></label>
+    <label>Country<select name="country"></select></label>
+    <label>Area<select name="area"></select></label>
+    <label class="check"><input type="checkbox" name="skip"> Skip</label>
+  </div>
+  <footer><button type="button" id="rdel">Delete</button><button type="button" id="rup">Move up</button><button type="button" id="rdown">Move down</button><span></span><button type="button" id="rcancel">Cancel</button><button class="main" type="submit">Save</button></footer>
+</form></dialog>
+<dialog id="bdlg" aria-labelledby="bt"><h2 id="bt">Backups</h2>
+  <p>What the radio held before each write, newest first. This browser keeps the last 10; they never leave this
+  computer. Download one to keep it for good, or to open it here. A backup holds everything on the radio, also your
+  callsign, IDs and Bluetooth pairings: on a shared computer, delete them when you are done.</p><ul id="blist"></ul>
+  <footer><button id="bdel">Delete all</button><span></span><button id="bclose" class="main">Close</button></footer></dialog>
+<dialog id="wdlg" aria-labelledby="wt"><h2 id="wt">Write to the radio?</h2>
+  <p>These will change. Everything else on the radio stays as it is.</p><ul id="wlist"></ul>
+  <p class="dim">The editor first saves a backup of what it read, under <b>Backups</b>. The editor checks everything after writing. The radio restarts when it is done. Keep the cable connected and this page open.</p>
+  <footer><button id="wall">Undo all changes</button><span></span><button id="wno" autofocus>Cancel</button><button id="wyes" class="main">Write to radio</button></footer></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

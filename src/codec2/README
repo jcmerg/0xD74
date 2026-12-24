@@ -1,0 +1,24 @@
+Codec2 for the TH-D74 DSP (M17 voice, Codec2 3200 mode)
+
+Vendored subset of Codec2 by David Rowe and contributors, https://github.com/drowe67/codec2,
+commit c7d739e5d3b1f3dd90a5324c20e016715c204865, licensed LGPL-2.1 (see COPYING). Only the files needed
+for the 3200 mode are copied; the library builds with CODEC2_MODE_EN_DEFAULT=0 CODEC2_MODE_3200_EN=1.
+
+Local changes to upstream files:
+  sine.c / sine.h   codec2_srand(): reseed codec2_rand(), so tests can compare decoders from one state
+  codec2/version.h  stand-in for the CMake-generated header
+
+Generated here (tools/c2_tables.py):
+  codebookd.c       delta-LSP codebooks (Codec2 src/codebook/dlsp1..10.txt)
+  c2_cos512.h       cos(2 pi i / 512) table
+  c2_up6.h          8 -> 48 kHz interpolator
+
+TH-D74 additions:
+  c2s.c / c2s.h     staged decoder: one Codec2 3200 frame in 28 small steps (one per 0.5 ms DSP block), with
+                    direct DFTs instead of the 512-point FFTs, then 8 -> 48 kHz output. Not bit-exact with
+                    codec2_decode(); src/test/c2s_test reports the SNR against it (54-65 dB).
+  c2_alloc.c        static arena behind Codec2's malloc (the DSP has no heap)
+  c2_sys/           freestanding libc shims for the DSP build (math via vocoder/xcode/xc_sys, no stdio)
+
+Tests: src/test/c2_ref (reference encode/decode), c2s_test (staged decoder vs codec2_decode, host libm),
+c2s_test_dsp (the same with the DSP's math shims and arena).

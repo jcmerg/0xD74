@@ -1,0 +1,3673 @@
+--- /dev/null
++++ b/SOURCE
+@@ -0,0 +1,41 @@
++xombe 0.1.0 (https://github.com/x0rro/xombe, tag v0.1.0, commit 2f0a8e7), MIT licence (LICENSE).
++
++Subset: the AMBE+2 (DMR) decoder and encoder, the D-STAR decoder and the D-STAR -> AMBE+2 transcoder (with the AMBE+2
++quantizer), their FEC and tables; float kernels only (the Q15 kernels, src/dec/dkern_q15.c, src/enc/kern_q15*.c/.h and
++src/tables/cq_q15_tables.c, and src/xombe_config.h.in are left out). include/xombe_config.h is written for this build.
++
++0xD74 changes. The DSP runs one short step per 0.5 ms block, so the long functions are cut into resumable steps; the
++other changes are for speed on the C674x (TI cl6x 8.5). Output is the same as upstream except for the inline math
++(XOMBE_FMATH_POLY: polynomial sin/cos/log2 and reciprocals instead of libm and divisions, rounding differences
++only). Most changes are marked "0xD74" in the source.
++
++New files
++  include/xombe_config.h                   the build configuration
++  src/dec/model.c                          a decoder fed MBE model parameters instead of bits (IMBE for P25)
++  src/enc/stepped.c, stepped.h             the AMBE+2 encoder in resumable steps
++
++Decoder
++  include/xombe.h, src/internal.h          xombe_dec_half_step, the model decoder, the stepped encoder's API
++  src/dec/decoder.c                        the half-frame decode in steps
++  src/dec/synth_voiced.c, synth_unvoiced.c, dkernels.h, dkern_float.c
++                                           the syntheses cut into time slices / halves
++  src/dec/enhance.c                        no helper calls or divisions in the harmonic loops (XOMBE_FMATH_POLY)
++
++Encoder
++  src/enc/encoder.c, ambe2_enc.c           a DMR-only encoder (open-loop quantizer); begin/step entry points
++  src/enc/frontend.c, frontend.h, analysis.c, vad.c, voicing_metric.c, quant.c
++                                           push, analysis, VAD, voicing and quantizer cut into parts; vad.c sums
++                                           each band in one pass (same result)
++  src/enc/kern_float.c, kernels.h, kern_state.h, pitch.c, ns.c
++                                           restrict, plain loops, constants built once, no helper calls in loops
++
++Common
++  src/common/cquant.c, cquant.h            the AMBE+2 quantizer search cut into resumable steps
++  src/dstar/xrev.c, xc_state.h             the D-STAR -> AMBE+2 transcoder in steps (xombe__xc_rev_step), the
++                                           decoded D-STAR set for the IMBE re-quantizer, and an output level
++                                           offset (xombe__xc_rev_gain_log2, used for YSF)
++  src/dsp/fft.c, window.c, fmath.h, biquad.c
++                                           TI DSPLIB FFT for the 1024-point transform (XOMBE_TI_FFT, src/vocoder/ti),
++                                           inline sin/cos/division and the high-pass step (now in internal.h)
++
++Everything else is unchanged.
+--- a/include/xombe.h
++++ b/include/xombe.h
+@@ -160,6 +160,19 @@
+ {
+     return codec == XOMBE_DMR ? xombe__dec_init_dmr(mem) : codec == XOMBE_DSTAR ? xombe__dec_init_dstar(mem) : NULL;
+ }
++
++/* 0xD74 addition: a decoder fed MBE model parameters by the host instead of bits, for a codec whose
++   dequantization the host does (IMBE, P25). Pass a xombe_model as `in` with bits_mode 1 to xombe_dec_half_step;
++   the decoder smooths, conceals (cls BAD) and synthesizes as for AMBE+2. Voicing is per harmonic. */
++enum { XOMBE_MODEL_VOICE = 0, XOMBE_MODEL_SILENCE = 1, XOMBE_MODEL_BAD = 2 };
++typedef struct {
++    int cls;          /* XOMBE_MODEL_* */
++    int L;            /* harmonics, 1..56 */
++    float f0;         /* fundamental, cycles per sample (w0 / 2 pi) */
++    float a[57];      /* log2 amplitudes a[1..L], xombe's scale */
++    uint8_t vl[57];   /* vl[1..L]: 1 = voiced harmonic */
++} xombe_model;
++XOMBE_API xombe_dec *xombe__dec_init_model(void *mem);
+ /* noise source and its seed (0: default), restarts the source. init sets XOMBE_NOISE_PRODUCTION, seed 0.
+    call before the first frame, returns 0, -1 for an unknown mode */
+ XOMBE_API int xombe_dec_set_noise(xombe_dec *d, enum xombe_noise_mode mode, uint32_t seed);
+@@ -180,6 +193,10 @@
+ /* *_bits calls: FEC error counts for adaptive smoothing (xombe_fec_stats eps_t, eps1), kept until set again.
+    the frame calls set them from their own FEC */
+ XOMBE_API void xombe_dec_set_errors(xombe_dec *d, int eps_t, int eps1);
++/* 0xD74 addition: xombe_dec_half (bits_mode 0) or xombe_dec_half_bits (1) in five steps, call until it returns
++   non-zero (see decoder.c); one decoder instance only */
++XOMBE_API int xombe_dec_half_step(xombe_dec *d, const uint8_t *in, int bits_mode, unsigned flags, int second_half,
++                                  int n, int16_t *pcm, int *step);
+ XOMBE_API void xombe_dec_decision_get(const xombe_dec *d, xombe_decision *out);
+ 
+ /* tone frame of AMBE+2 tone ID id (5..122, 128..163) at level ad (0..127), as xombe_enc_tone. D-STAR sends the
+--- /dev/null
++++ b/include/xombe_config.h
+@@ -0,0 +1,11 @@
++#ifndef XOMBE_CONFIG_H
++#define XOMBE_CONFIG_H
++/* 0xD74 build: AMBE+2 decoder, AMBE+2 encoder, and the D-STAR -> AMBE+2 transcoder (D-STAR parts on for it), float
++   kernels, static */
++#define XOMBE_HAVE_ENCODER 1
++#ifndef XOMBE_HAVE_DSTAR /* the DSP build with the direct encoder only sets it to 0 (dsp/Makefile TXVOC=xe) */
++#define XOMBE_HAVE_DSTAR 1
++#endif
++#define XOMBE_KERNELS_Q15 0
++#define XOMBE_API
++#endif
+--- a/src/common/cquant.c
++++ b/src/common/cquant.c
+@@ -309,6 +309,18 @@
+             }
+     }
+     sort_proj(ws->ps, ws->pord, ws->n4);
++    return 1;
++}
++
++/* 0xD74: prepare_bounds continued (a step of its own; only after prepare_bounds returned 1): the prba24 rows'
++   terms; returns what prepare_bounds returned whole */
++static int prepare_bounds_b(xombe_cq_ws *ws)
++{
++    const xombe_amp_tables *ts = ws->ts;
++    int a, b;
++#if XOMBE_KERNELS_Q15
++    const xombe_cq_q15_tab *qt = ws->qt;
++#endif
+     /* per prba24 row: dir*(Mz x3), so dir*z(i) = dir*zq - dz(i) */
+     {
+         float md[3];
+@@ -384,6 +396,18 @@
+         ws->n3max = sqrtf(n3);
+         ws->mw = sa * n3; /* |x|^T S|x| <= (sum S) |x|^2 for S >= 0 */
+     }
++    return 1;
++}
++
++/* 0xD74: prepare_bounds' last part (a step of its own; only when prepare_bounds and prepare_bounds_b returned 1):
++   the column bound */
++static void prepare_bounds_c(xombe_cq_ws *ws)
++{
++    const xombe_amp_tables *ts = ws->ts;
++    int a, b, k, j;
++#if XOMBE_KERNELS_Q15
++    const xombe_cq_q15_tab *qt = ws->qt;
++#endif
+     /* column bound, roles swapped: Q33 = L3 L3^T, M3 = L3^-1 Q34,
+        S'(j) = x4^T(Q44 - M3^T M3)x4 - 2 x4*(q4 - M3^T zq') - |zq'|^2, zq' = L3^-1 q3 */
+     ws->col_ok = 0;
+@@ -396,7 +420,7 @@
+                     s -= ws->L3[a][k] * ws->L3[b][k];
+                 if (a == b) {
+                     if (!(s > 1e-6f * tr3))
+-                        return 1;
++                        return;
+                     ws->L3[a][a] = sqrtf(s);
+                 } else
+                     ws->L3[a][b] = s / ws->L3[b][b];
+@@ -422,7 +446,7 @@
+             uint32_t p[5];
+             int sc = quant_coef(c, 10, qt->m58, qt->tm58, 100, 536870912.0f, ci, &ws->sq4_d);
+             if (sc == -100)
+-                return 1;
++                return;
+             for (k = 0; k < 5; k++)
+                 p[k] = pair16(ci[2 * k], ci[2 * k + 1]);
+             for (j = 0; j < ts->n_prba58; j++) {
+@@ -449,7 +473,6 @@
+         ws->mw4 = sa * n4;
+         ws->col_ok = 1;
+     }
+-    return 1;
+ }
+ 
+ #if XOMBE_KERNELS_Q15
+@@ -538,7 +561,9 @@
+                          q33 * x[3] * x[3];
+         }
+     }
+-    ws->chol_ok = prepare_bounds(ws);
++    ws->chol_ok = prepare_bounds(ws) && prepare_bounds_b(ws);   /* 0xD74: prepare_bounds in three parts */
++    if (ws->chol_ok)
++        prepare_bounds_c(ws);
+     /* HOC rows' w-only terms, G = H^T W H and H^T w per block (H is zero past M - 2 columns) */
+     for (k = 0; k < 4; k++) {
+         float G[4][4], h1[4];
+@@ -570,10 +595,34 @@
+     }
+ }
+ #else
+-void xombe__cq_prepare(xombe_cq_ws *ws, const xombe_amp_tables *ts, int L, const float *w)
++/* 0xD74: xombe__cq_prepare in XOMBE_CQ_PREP_PARTS parts (0 weights, A and H; 1 Q; 2 e4q; 3, 4 and 5 the bounds;
++   6 and 7 the HOC candidates of blocks 0-1 and 2-3), run in this order, so a host can spread it over time slices (each part
++   short enough for one); xombe__cq_prepare runs them all */
++static int cq_prep_same, cq_prep_off;
++
++void xombe__cq_prepare_part(xombe_cq_ws *ws, const xombe_amp_tables *ts, int L, const float *w, int part)
+ {
+     float mu[7];
+-    int k, l, g, h, i, m, j, pos = 1, off = 0, same = ws->ts == ts && ws->L == L;
++    int k, l, g, h, i, m, j, pos = 1, off, same, k0, k1;
++    if (part == 1)
++        goto part1q;
++    if (part == 2)
++        goto part1;
++    if (part == 3)
++        goto part1b;
++    if (part == 4) {
++        if (ws->chol_ok)
++            ws->chol_ok = prepare_bounds_b(ws);
++        return;
++    }
++    if (part == 5) {
++        if (ws->chol_ok)
++            prepare_bounds_c(ws);
++        return;
++    }
++    if (part >= 6)
++        goto part2;
++    same = cq_prep_same = ws->ts == ts && ws->L == L;
+     ws->ts = ts;
+     ws->L = L;
+     ws->work = 0;
+@@ -604,6 +653,8 @@
+         }
+         pos += J;
+     }
++    return;
++part1q:
+     for (g = 0; g < 7; g++) {
+         float s = 0.0f;
+         for (l = 1; l <= L; l++)
+@@ -620,6 +671,8 @@
+                 s += (ws->A[l][g] - mu[g]) * ws->Wm[l][h];
+             ws->Q[g][h] = ws->Q[h][g] = s;
+         }
++    return;
++part1:
+     for (j = 0; j < ts->n_prba58; j++) {
+         const float *x = ts->prba58[j];
+         float e = 0.0f;
+@@ -631,9 +684,17 @@
+         }
+         ws->e4q[j] = e;
+     }
++    return;
++part1b:
+     ws->chol_ok = prepare_bounds(ws);
++    return;
++part2:
++    same = cq_prep_same;
++    k0 = part == 6 ? 0 : 2;
++    k1 = part == 6 ? 2 : 4;
++    off = part == 6 ? 0 : cq_prep_off;
+     /* HOC candidates in the harmonic domain, block-local */
+-    for (k = 0; k < 4 && !same; k++) {
++    for (k = k0; k < k1 && !same; k++) {
+         int J = ws->J[k], M = ws->M[k], n;
+         ws->hv_off[k] = off;
+         if (M <= 2)
+@@ -649,6 +710,14 @@
+         }
+         off += ts->n_hoc[k] * J;
+     }
++    cq_prep_off = off;
++}
++
++void xombe__cq_prepare(xombe_cq_ws *ws, const xombe_amp_tables *ts, int L, const float *w)
++{
++    int part;
++    for (part = 0; part < XOMBE_CQ_PREP_PARTS; part++)
++        xombe__cq_prepare_part(ws, ts, L, w, part);
+ }
+ 
+ #endif
+@@ -1020,13 +1089,26 @@
+         ws->work = budget - left;
+ }
+ #else
+-static void prba_pairs(xombe_cq_ws *ws, const float *y, int n, cq_pair *top)
++/* 0xD74: prba_pairs in resumable parts, same evaluation order: pp_begin (projections, row bounds; 0 when it
++   finished the search itself), pp_order (the first row and the candidate order), then pp_run until it returns
++   1, each call evaluating rows until about `chunk` pair evaluations are spent (only ever between rows) */
++static struct {
++    xombe_cq_ws *ws;
++    cq_pair *top;
++    float q[7], zdq, sb0, t0;
++    int n, i0, left, budget, nf, nh, t, skip;
++    short cand[512], ord[512];
++} pp;
++
++static int pp_begin(xombe_cq_ws *ws, const float *y, int n, cq_pair *top)
+ {
+     const xombe_amp_tables *ts = ws->ts;
+-    float u[XOMBE_LMAX + 1], q[7], zq[4], my = 0.0f, e4abs = 0.0f, pm = ws->pmax, zdq, sb0 = CQ_INF;
+-    int l, g, i, j, m, L = ws->L, i0 = -1, left = 1 << 30, budget = ws->cap > 0 ? ws->cap : 1 << 30;
+-    short cand[512], ord[512];
++    float u[XOMBE_LMAX + 1], zq[4], my = 0.0f, e4abs = 0.0f, pm = ws->pmax, sb0 = CQ_INF, *q = pp.q;
++    int l, g, i, j, m, L = ws->L, i0 = -1;
+     CQ_STAT(0);
++    pp.ws = ws;
++    pp.top = top;
++    pp.n = n;
+     for (l = 1; l <= L; l++)
+         my += ws->w[l] * y[l];
+     my /= ws->sw;
+@@ -1057,7 +1139,7 @@
+             row_v(ws, ts->prba24[i], v);
+             eval_row(ws, i, row_e3(ws, ts->prba24[i], q), v, top, n);
+         }
+-        return;
++        return 0;
+     }
+     for (m = 0; m < 4; m++) {
+         float s = q[3 + m];
+@@ -1110,48 +1192,83 @@
+         }
+     }
+     if (i0 < 0)
++        return 0;
++    pp.zdq = ws->dir[0] * zq[0] + ws->dir[1] * zq[1] + ws->dir[2] * zq[2] + ws->dir[3] * zq[3];
++    pp.sb0 = sb0;
++    pp.i0 = i0;
++    return 1;
++}
++
++static void pp_order(void)
++{
++    xombe_cq_ws *ws = pp.ws;
++    const xombe_amp_tables *ts = ws->ts;
++    cq_pair *top = pp.top;
++    int n = pp.n, i, k, t, nf = 0, nh = 0, cnt[CQ_BANDS + 1] = {0};
++    float t0, scale;
++    pp.budget = ws->cap > 0 ? ws->cap : 1 << 30;
++    pp.left = 1 << 30;
++    eval_row_proj(ws, pp.i0, pp.q, pp.sb0, pp.zdq, ws->ps, ws->pord, ws->n4, top, n, &pp.left);
++    pp.left = pp.budget - ((1 << 30) - pp.left);
++    t0 = top[n - 1].e;
++    scale = t0 > pp.sb0 ? (float)CQ_BANDS / (t0 - pp.sb0) : 0.0f;
++    for (t = 0; t < ws->n4; t++)
++        if (ws->colb[ws->pord[t]] <= top[n - 1].e) {
++            ws->fps[nf] = ws->ps[t];
++            ws->ford[nf++] = ws->pord[t];
++        }
++    for (i = 0; i < ts->n_prba24; i++)
++        if (i != pp.i0 && ws->sb[i] <= t0) {
++            int b = (int)((ws->sb[i] - pp.sb0) * scale);
++            b = b < CQ_BANDS ? b : CQ_BANDS - 1;
++            pp.cand[nh++] = (short)(b << 9 | i);
++            cnt[b + 1]++;
++        }
++    for (k = 0; k < CQ_BANDS; k++)
++        cnt[k + 1] += cnt[k];
++    for (t = 0; t < nh; t++)
++        pp.ord[cnt[pp.cand[t] >> 9]++] = (short)(pp.cand[t] & 511);
++    pp.nf = nf;
++    pp.nh = nh;
++    pp.t = 0;
++    pp.skip = 0;
++}
++
++static int pp_run(int chunk)
++{
++    xombe_cq_ws *ws = pp.ws;
++    cq_pair *top = pp.top;
++    int n = pp.n, i, k, stop = pp.left - chunk;
++    for (; pp.t < pp.nh && pp.left > 0; pp.t++) {
++        if (pp.left <= stop)
++            return 0;
++        i = pp.ord[pp.t];
++        if (ws->sb[i] > top[n - 1].e)
++            continue;
++        pp.skip += eval_row_proj(ws, i, pp.q, ws->sb[i], pp.zdq, ws->fps, ws->ford, pp.nf, top, n, &pp.left);
++        if (pp.skip > pp.nf) {
++            int f = 0;
++            for (k = 0; k < pp.nf; k++)
++                if (ws->colb[ws->ford[k]] <= top[n - 1].e) {
++                    ws->fps[f] = ws->fps[k];
++                    ws->ford[f++] = ws->ford[k];
++                }
++            pp.nf = f;
++            pp.skip = 0;
++        }
++    }
++    if (pp.budget - pp.left > ws->work)
++        ws->work = pp.budget - pp.left;
++    return 1;
++}
++
++static void prba_pairs(xombe_cq_ws *ws, const float *y, int n, cq_pair *top)
++{
++    if (!pp_begin(ws, y, n, top))
+         return;
+-    zdq = ws->dir[0] * zq[0] + ws->dir[1] * zq[1] + ws->dir[2] * zq[2] + ws->dir[3] * zq[3];
+-    eval_row_proj(ws, i0, q, sb0, zdq, ws->ps, ws->pord, ws->n4, top, n, &left);
+-    left = budget - ((1 << 30) - left);
+-    {
+-        float t0 = top[n - 1].e, scale = t0 > sb0 ? (float)CQ_BANDS / (t0 - sb0) : 0.0f;
+-        int nf = 0, nh = 0, t, k, skip = 0, cnt[CQ_BANDS + 1] = {0};
+-        for (t = 0; t < ws->n4; t++)
+-            if (ws->colb[ws->pord[t]] <= top[n - 1].e) {
+-                ws->fps[nf] = ws->ps[t];
+-                ws->ford[nf++] = ws->pord[t];
+-            }
+-        for (i = 0; i < ts->n_prba24; i++)
+-            if (i != i0 && ws->sb[i] <= t0) {
+-                int b = (int)((ws->sb[i] - sb0) * scale);
+-                b = b < CQ_BANDS ? b : CQ_BANDS - 1;
+-                cand[nh++] = (short)(b << 9 | i);
+-                cnt[b + 1]++;
+-            }
+-        for (k = 0; k < CQ_BANDS; k++)
+-            cnt[k + 1] += cnt[k];
+-        for (t = 0; t < nh; t++)
+-            ord[cnt[cand[t] >> 9]++] = (short)(cand[t] & 511);
+-        for (t = 0; t < nh && left > 0; t++) {
+-            i = ord[t];
+-            if (ws->sb[i] > top[n - 1].e)
+-                continue;
+-            skip += eval_row_proj(ws, i, q, ws->sb[i], zdq, ws->fps, ws->ford, nf, top, n, &left);
+-            if (skip > nf) {
+-                int f = 0;
+-                for (k = 0; k < nf; k++)
+-                    if (ws->colb[ws->ford[k]] <= top[n - 1].e) {
+-                        ws->fps[f] = ws->fps[k];
+-                        ws->ford[f++] = ws->ford[k];
+-                    }
+-                nf = f;
+-                skip = 0;
+-            }
+-        }
+-    }
+-    if (budget - left > ws->work)
+-        ws->work = budget - left;
++    pp_order();
++    while (!pp_run(1 << 30))
++        ;
+ }
+ 
+ #endif
+@@ -1634,3 +1751,234 @@
+     return 1;
+ }
+ #endif
++
++#if XOMBE_HAVE_ENCODER && !XOMBE_KERNELS_Q15
++/* 0xD74 addition: xombe__cq_search_ambe2 cut into steps (one search at a time), for a host that runs one short
++   step per time slice. The steps are xombe__cq_search_ambe2's and xombe__cq_closed's code in their order, so the
++   result is the same. Phases: 0 open-loop choice and prediction, 1 workspace, 2 forward and HOC start, 3/4 the
++   pair search and HOC search iterations, 5 the last pair search, 6 one candidate pair per step, 7 open vs closed. */
++static struct {
++    xombe_cq_ws *ws;
++    const xombe_pred *pi;
++    int L, n_pairs, n_gain, phase, sub, it, p, pi_, pj, searched, bo[9], hoc[4], shoc[4];
++    float target[XOMBE_LMAX + 1], w[XOMBE_LMAX + 1], tg[XOMBE_LMAX + 1], pt[XOMBE_LMAX + 1];
++    float base[XOMBE_LMAX + 1], r[XOMBE_LMAX + 1], y[XOMBE_LMAX + 1], g[9], C[4][6], best;
++    cq_pair top[XOMBE_CQ_MAX_PAIRS];
++} cs;
++
++/* the pair search (prba_pairs) spread over steps: start runs its first part, step one more; each returns 1 when
++   the search is complete (cs.top filled), with cs.sub 0 again. sub 1 = order next, 2 = run in chunks */
++#define CQ_STEP_CHUNK 400
++static int pair_start(void)
++{
++    if (!pp_begin(cs.ws, cs.y, cs.n_pairs, cs.top))
++        return 1;
++    cs.sub = 1;
++    return 0;
++}
++
++static int pair_step(void)
++{
++    if (cs.sub == 1) {
++        pp_order();
++        cs.sub = 2;
++        return 0;
++    }
++    if (!pp_run(CQ_STEP_CHUNK))
++        return 0;
++    cs.sub = 0;
++    return 1;
++}
++
++void xombe__cq_step_begin(xombe_cq_ws *ws, const xombe_pred *pi, const float *target, int L, const float *w,
++                          int n_pairs, int n_gain)
++{
++    cs.ws = ws;
++    cs.pi = pi;
++    cs.L = L;
++    cs.n_pairs = n_pairs;
++    cs.n_gain = n_gain;
++    memcpy(cs.target, target, sizeof(float) * (L + 1));
++    memcpy(cs.w, w, sizeof(float) * (L + 1));
++    cs.phase = 0;
++    cs.sub = 0;
++}
++
++int xombe__cq_step_sub(void) { return cs.sub; }   /* the part the next step runs (phases 0 and 1) */
++
++int xombe__cq_step(xombe_cq_result *res, int *phase)
++{
++    xombe_cq_ws *ws = cs.ws;
++    int l, k, L = cs.L;
++    *phase = cs.phase;
++    switch (cs.phase) {
++    case 0: {
++        float mp = 0.0f;
++        if (cs.sub == 0) {                              /* open-loop choice, then the prediction in the next step */
++            cs.tg[0] = 0.0f;
++            for (l = 1; l <= L; l++)
++                cs.tg[l] = clip(cs.target[l], XOMBE_AMP_MIN, XOMBE_AMP_MAX);
++            xombe__quantize_a(cs.pi, 0, L, cs.tg, cs.bo);
++            cs.sub = 1;
++            return 0;
++        }
++        if (cs.sub == 1) {
++            xombe__quantize_b(L, cs.bo);
++            cs.sub = 2;
++            return 0;
++        }
++        cs.sub = 0;
++        xombe__predict(cs.pi, L, cs.pt);
++        for (l = 1; l <= L; l++)
++            mp += cs.pt[l];
++        mp /= (float)L;
++        cs.r[0] = cs.base[0] = 0.0f;
++        for (l = 1; l <= L; l++) {
++            float pred = XOMBE_RHO * (cs.pt[l] - mp);
++            cs.base[l] = pred - xombe__half_log2[L];
++            cs.r[l] = cs.tg[l] - pred;
++        }
++        cs.phase = 1;
++        return 0;
++    }
++    case 1:                                             /* the workspace in parts */
++        xombe__cq_prepare_part(ws, &xombe__amp_ambe2, L, cs.w, cs.sub);
++        if (++cs.sub == XOMBE_CQ_PREP_PARTS) {
++            cs.sub = 0;
++            cs.phase = 2;
++        }
++        return 0;
++    case 2:
++        cs.best = CQ_INF;
++        cs.pi_ = cs.pj = -1;
++        cs.searched = 0;
++        cs.it = 0;
++        forward(ws, cs.r, cs.g, cs.C);
++        hoc_open(ws, cs.C, cs.hoc);
++        cs.phase = 3;
++        return 0;
++    case 3:
++        if (cs.sub) {                                   /* the pair search, continued */
++            if (pair_step())
++                cs.phase = 4;
++            return 0;
++        }
++        if (cs.it >= XOMBE_CQ_ITERS) {
++            cs.phase = 5;
++            return 0;
++        }
++        if (!cs.searched || memcmp(cs.hoc, cs.shoc, sizeof(cs.hoc))) {
++            sub_hoc(ws, cs.r, cs.hoc, cs.y);
++            memcpy(cs.shoc, cs.hoc, sizeof(cs.hoc));
++            cs.searched = 1;
++            if (pair_start())
++                cs.phase = 4;
++            return 0;
++        }
++        cs.phase = 4;
++        /* fall through: no search needed */
++    case 4:
++        if (cs.top[0].i == cs.pi_ && cs.top[0].j == cs.pj) {
++            cs.phase = 5;
++            return 0;
++        }
++        cs.pi_ = cs.top[0].i;
++        cs.pj = cs.top[0].j;
++        sub_prba(ws, cs.r, cs.pi_, cs.pj, cs.y);
++        hoc_search(ws, cs.y, cs.hoc, 2);
++        cs.it++;
++        cs.phase = 3;
++        return 0;
++    case 5:
++        if (cs.sub) {
++            if (!pair_step())
++                return 0;
++        } else if (!cs.searched || memcmp(cs.hoc, cs.shoc, sizeof(cs.hoc))) {
++            sub_hoc(ws, cs.r, cs.hoc, cs.y);
++            if (!pair_start())
++                return 0;
++        }
++        res->err = CQ_INF;
++        cs.p = 0;
++        cs.phase = 6;
++        return 0;
++    case 6: {
++        const xombe_amp_tables *ts = ws->ts;
++        float tv[XOMBE_LMAX + 1], s[XOMBE_LMAX + 1], mt = 0.0f, gc = 0.0f;
++        int hk[4], gi[XOMBE_CQ_MAX_GAIN], ng, q, p = cs.p;
++        if (p >= cs.n_pairs || cs.top[p].e >= CQ_INF) {
++            cs.phase = 7;
++            return 0;
++        }
++        sub_prba(ws, cs.r, cs.top[p].i, cs.top[p].j, cs.y);
++        memcpy(hk, cs.hoc, sizeof(hk));
++        hoc_search(ws, cs.y, hk, 2);
++        {
++            const float *x3 = ts->prba24[cs.top[p].i], *x4 = ts->prba58[cs.top[p].j];
++            for (k = 0; k < 4; k++) {
++                const float *h = ws->M[k] > 2 ? hv_row(ws, k, hk[k]) : 0;
++                int i;
++                for (i = 0; i < ws->J[k]; i++) {
++                    const float *A;
++                    l = ws->pos[k] + i;
++                    A = ws->A[l];
++                    tv[l] = (A[0] * x3[0] + A[1] * x3[1] + A[2] * x3[2]) +
++                            (A[3] * x4[0] + A[4] * x4[1] + A[5] * x4[2] + A[6] * x4[3]) + (h ? h[i] : 0.0f);
++                }
++            }
++        }
++        for (l = 1; l <= L; l++)
++            mt += tv[l];
++        mt /= (float)L;
++        for (l = 1; l <= L; l++) {
++            s[l] = tv[l] - mt + cs.base[l];
++            gc += ws->w[l] * (cs.r[l] - (tv[l] - mt));
++        }
++        gc = gc / ws->sw + xombe__half_log2[L];
++        ng = nearest_gains(ts, gc, cs.pi->gamma, cs.n_gain, gi);
++        for (q = 0; q < ng; q++) {
++            float G = xombe__gain_ts(ts, gi[q], cs.pi->gamma), e = 0.0f;
++            for (l = 1; l <= L; l++) {
++                float d = clip(s[l] + G, CQ_AMIN, XOMBE_CQ_AMAX) - cs.tg[l];
++                e += ws->w[l] * d * d;
++            }
++            if (e < cs.best) {
++                cs.best = e;
++                res->err = e;
++                res->b[0] = res->b[1] = 0;
++                res->b[2] = gi[q];
++                res->b[3] = cs.top[p].i;
++                res->b[4] = cs.top[p].j;
++                for (k = 0; k < 4; k++)
++                    res->b[5 + k] = hk[k];
++                res->u[0] = 0.0f;
++                for (l = 1; l <= L; l++)
++                    res->u[l] = s[l] + G;
++            }
++        }
++        cs.p++;
++        return 0;
++    }
++    default: {
++        float t[XOMBE_LMAX + 1], a[XOMBE_LMAX + 1], eo = 0.0f;
++        cs.phase = 0;
++        for (k = 2; k < 9 && cs.bo[k] == res->b[k]; k++)
++            ;
++        if (k == 9)
++            return 1;
++        xombe__spectral_shape(cs.bo, L, t);
++        xombe__assemble(t, cs.pt, L, xombe__gain(cs.bo[2], cs.pi->gamma, 0), a);
++        for (l = 1; l <= L; l++) {
++            float d = a[l] - cs.tg[l];
++            eo += ws->w[l] * d * d;
++        }
++        if (res->err <= eo)
++            return 1;
++        for (k = 2; k < 9; k++)
++            res->b[k] = cs.bo[k];
++        res->err = eo;
++        return 1;
++    }
++    }
++}
++#endif
+--- a/src/common/cquant.h
++++ b/src/common/cquant.h
+@@ -133,6 +133,12 @@
+ 
+ /* fills the workspace for set ts, L harmonics, and weights w[1..L] (NULL: unweighted) */
+ void xombe__cq_prepare(xombe_cq_ws *ws, const xombe_amp_tables *ts, int L, const float *w);
++#if !XOMBE_KERNELS_Q15
++/* 0xD74 addition: the same in three parts, part 0, 1, 2 in this order */
++#define XOMBE_CQ_PREP_PARTS 8
++int xombe__cq_step_sub(void);
++void xombe__cq_prepare_part(xombe_cq_ws *ws, const xombe_amp_tables *ts, int L, const float *w, int part);
++#endif
+ 
+ /* closed-loop search on a prepared workspace: residual r = target - rho(Pt - mean Pt), clipped target,
+    base = rho(Pt - mean Pt) - 1/2 log2 L, previous gain Gprev
+@@ -153,6 +159,13 @@
+    its error (the closed search's own for a closed pick), bclosed/bopen (b[2..8]) may be NULL */
+ int xombe__cq_search_ambe2(xombe_cq_ws *ws, const xombe_pred *pi, const float *target, int L, const float *w,
+                            int n_pairs, int n_gain, xombe_cq_result *res, int *bclosed, int *bopen);
++#if !XOMBE_KERNELS_Q15
++/* 0xD74 addition: xombe__cq_search_ambe2 (without bclosed/bopen) in steps, one search at a time: begin copies
++   target and w, then call xombe__cq_step until it returns 1 (res filled); *phase is the phase just run (cquant.c) */
++void xombe__cq_step_begin(xombe_cq_ws *ws, const xombe_pred *pi, const float *target, int L, const float *w,
++                          int n_pairs, int n_gain);
++int xombe__cq_step(xombe_cq_result *res, int *phase);
++#endif
+ #endif
+ 
+ #endif
+--- a/src/dec/decoder.c
++++ b/src/dec/decoder.c
+@@ -1,6 +1,7 @@
+ #include <math.h>
+ #include <string.h>
+ #include "../internal.h"
++#include "dkernels.h"
+ #include "../dsp/fmath.h"
+ #if XOMBE_HAVE_DSTAR
+ #include "../dstar/dsd_state.h"
+@@ -51,6 +52,8 @@
+     d->p1 = d->p2 = d->played;
+ }
+ 
++static void xs_restart(void);   /* 0xD74: xombe_dec_half_step's state, below */
++
+ void xombe__dec_reset(xombe_dec *d)
+ {
+     memset(d, 0, sizeof(*d));
+@@ -61,6 +64,7 @@
+     xombe__noise_init(d);
+     xombe__hpf_init(&d->hpf, 1.0f);
+     xombe__fec_init_dmr(&d->fec);
++    xs_restart();
+ }
+ 
+ static void dmr_start_bits(xombe_dec *d, const uint8_t bits[7], unsigned flags)
+@@ -255,8 +259,8 @@
+     hb = (flags & XOMBE_FLAG_HB) != 0;
+     bad = (flags & XOMBE_FLAG_BF) || cls == XOMBE_CLASS_ERASURE || !tone_ok;
+     conceal = xombe__conceal_decide(d, bad, hb);
+-    d->decision.cls = cls;
+-    d->decision.conceal = conceal;
++    d->decision.cls = (enum xombe_class)cls;
++    d->decision.conceal = (enum xombe_conceal)conceal;
+     d->decision.run = d->run;
+     d->decision.mute_src = conceal == XOMBE_CONCEAL_MUTE ? d->mute_src : -1;
+     d->decision.e0 = d->decision.e1 = -1;
+@@ -410,6 +414,111 @@
+     return N;
+ }
+ 
++/* 0xD74 addition: xombe_dec_half / xombe_dec_half_bits cut into steps (one decoder instance only), for a host
++   that has to stay inside a short time slice per call. Step 0: FEC and parameters (first half only); 1: set
++   preparation; 2: voicing and spectral shape; 3: unvoiced noise spectrum; 4: unvoiced shaping and inverse
++   transform; 5: voiced wavetable; 6: previous set's pitch track; 7: current set's pitch track; 8: high-pass, PCM.
++   Returns -1 out of order, 0 while steps remain, else the samples written; *step is the step just run. Each
++   step is synth_half's code, in its order, so the output equals xombe_dec_half's. */
++static struct {
++    int next, N, first_half, voiced, uv_done;
++    xombe_set *s;
++    xombe_cpx X[129];                  /* step 2 -> 3: noise spectrum (XOMBE_UV_BINS) */
++    float wt[XOMBE_WT_SIZE];           /* step 4 -> 5: this set's voiced wavetable */
++    float M[XOMBE_LMAX + 1], x[XOMBE_HALF_MAX];
++    uint8_t vh[XOMBE_LMAX + 1];
++} xs;
++
++static void xs_restart(void) { xs.next = 0; }
++
++int xombe_dec_half_step(xombe_dec *d, const uint8_t *in, int bits_mode, unsigned flags, int second_half, int n,
++                        int16_t *pcm, int *step)
++{
++    int l;
++    xombe_set *s = xs.s;
++    *step = xs.next;
++    switch (xs.next) {
++    case 0:
++        xs.N = xombe__dec_half_begin(d, second_half, n);
++        if (xs.N < 0)
++            return -1;
++        xs.first_half = !second_half;
++        if (xs.first_half) {
++            if (bits_mode)
++                d->ops->start_bits(d, in, flags);
++            else
++                start_frame(d, in, flags);
++        }
++        xs.s = xs.first_half ? &d->c.p1 : &d->c.p2;
++        xs.next = 1;
++        return 0;
++    case 1:
++        prepare_set(s);
++        if (s->cls == XOMBE_CLASS_SILENCE && !s->repeat) {
++            d->c.mute = *s;
++            d->c.mute_src = d->c.frame;
++        }
++        xs.next = 2;
++        return 0;
++    case 2:
++        if (s->cls == XOMBE_CLASS_TONE) {
++            for (l = 0; l <= XOMBE_LMAX; l++)
++                xs.vh[l] = (uint8_t)(l >= 1 && l <= s->L);
++        } else {
++            d->c.rules->harm_voicing(s->vb, s->f0, s->L, xs.vh);
++        }
++        memset(xs.M, 0, sizeof(xs.M));
++        if (s->cls == XOMBE_CLASS_TONE) {
++            for (l = 1; l <= s->L; l++)
++                if (s->e[l] > XOMBE_AMP_OFF)
++                    xs.M[l] = xombe__exp2f(s->e[l]);
++        } else {
++            if (xs.first_half && xombe__count_voiced(s->vb) >= 4)
++                d->c.avg_f0 = 0.9f * d->c.avg_f0 + 0.1f * s->f0;
++            xombe__shape(s->e, xs.M, s->L, s->f0, d->c.avg_f0);
++        }
++        xs.next = 3;
++        return 0;
++    case 3:
++        memset(xs.x, 0, sizeof(xs.x));
++        xs.uv_done = xombe__synth_unvoiced_a(d, s, xs.N, xs.x, xs.X);
++        xs.next = 4;
++        return 0;
++    case 4:
++        if (!xs.uv_done)
++            xombe__synth_unvoiced_b(d, s, xs.M, xs.vh, xs.N, xs.x, xs.X);
++        xs.next = 5;
++        return 0;
++    case 5:
++        xs.voiced = s->cls == XOMBE_CLASS_TONE || xombe__count_voiced(s->vb) > 0;
++        if (xs.voiced)
++            xombe__dk_wavetable(s, xs.M, xs.vh, xs.wt);
++        xs.next = 6;
++        return 0;
++    case 6:
++        xombe__synth_voiced_a(d, s, xs.voiced, xs.N, xs.x);
++        xs.next = 7;
++        return 0;
++    case 7:
++        xombe__synth_voiced_b(d, s, xs.M, xs.vh, xs.N, xs.x, xs.wt);
++        xs.next = 8;
++        return 0;
++    default:
++        for (l = 0; l < xs.N; l++) {
++            float y = floorf(xombe__hpf_step(&d->hpf, xs.x[l]) + 0.5f);
++            if (y > 32767.0f)
++                y = 32767.0f;
++            if (y < -32768.0f)
++                y = -32768.0f;
++            pcm[l] = (int16_t)y;
++        }
++        if (!xs.first_half)
++            d->c.played = d->c.p2;
++        xs.next = 0;
++        return xs.N;
++    }
++}
++
+ int xombe_dec_frame_bits(xombe_dec *d, const uint8_t bits[XOMBE_BITS_BYTES], unsigned flags, int16_t pcm[160])
+ {
+     int fresh = xombe_dec_half_bits(d, bits, flags, 0, 80, pcm) >= 0;
+--- a/src/dec/dkern_float.c
++++ b/src/dec/dkern_float.c
+@@ -76,20 +76,34 @@
+     return (int)floorf(x + 0.5f);
+ }
+ 
+-void xombe__dk_unvoiced(const int16_t *seg, int N, const xombe_set *cur, const float *M, const uint8_t *vh,
+-                        float avg_f0, float y[XOMBE_UV_FFT])
++/* 0xD74: xombe__dk_unvoiced in two halves (the stepped decoder runs them in separate time slices) */
++void xombe__dk_unvoiced_fwd(const int16_t *seg, int N, xombe_cpx X[XOMBE_UV_BINS])
+ {
+-    float buf[UV_FFT];
+-    xombe_cpx X[UV_BINS], Y[UV_BINS];
+-    float beta = UV_FFT * cur->f0, rs = xombe__rsqrt_half[N - XOMBE_HALF_MIN], sqrt_L = xombe__sqrt_n[cur->L];
+-    int n, k, l, upper = 0, low;
+-    int silence = cur->cls == XOMBE_CLASS_SILENCE;
++    float buf[UV_FFT], rs = xombe__rsqrt_half[N - XOMBE_HALF_MIN];
++    int n;
+     memset(buf, 0, sizeof(buf));
+     for (n = 0; n < 2 * N; n++) {
+         float w = n < N ? fade(n, rs) : fade(2 * N - n, rs);
+         buf[n] = w * (float)seg[n];
+     }
+     xombe__rfft(buf, X, UV_FFT, xombe__fft_tw, XOMBE_TW_N);
++}
++
++void xombe__dk_unvoiced(const int16_t *seg, int N, const xombe_set *cur, const float *M, const uint8_t *vh,
++                        float avg_f0, float y[XOMBE_UV_FFT])
++{
++    xombe_cpx X[UV_BINS];
++    xombe__dk_unvoiced_fwd(seg, N, X);
++    xombe__dk_unvoiced_inv(X, N, cur, M, vh, avg_f0, y);
++}
++
++void xombe__dk_unvoiced_inv(const xombe_cpx X[XOMBE_UV_BINS], int N, const xombe_set *cur, const float *M,
++                            const uint8_t *vh, float avg_f0, float y[XOMBE_UV_FFT])
++{
++    xombe_cpx Y[UV_BINS];
++    float beta = UV_FFT * cur->f0, sqrt_L = xombe__sqrt_n[cur->L];
++    int k, l, upper = 0, low;
++    int silence = cur->cls == XOMBE_CLASS_SILENCE;
+     memset(Y, 0, sizeof(Y));
+     for (l = 1; l <= cur->L; l++) {
+         int lo = round_half_up((l - 0.5f) * beta), hi = round_half_up((l + 0.5f) * beta);
+--- a/src/dec/dkernels.h
++++ b/src/dec/dkernels.h
+@@ -25,5 +25,9 @@
+    (every band for silence) with gains M[l], cleared below avg_f0 and above band L and XOMBE_UV_TOP_BIN */
+ void xombe__dk_unvoiced(const int16_t *seg, int N, const xombe_set *cur, const float *M, const uint8_t *vh,
+                         float avg_f0, float y[XOMBE_UV_FFT]);
++/* 0xD74: the same in two halves: windowed noise -> spectrum X, then shaping and the inverse transform */
++void xombe__dk_unvoiced_fwd(const int16_t *seg, int N, xombe_cpx X[XOMBE_UV_BINS]);
++void xombe__dk_unvoiced_inv(const xombe_cpx X[XOMBE_UV_BINS], int N, const xombe_set *cur, const float *M,
++                            const uint8_t *vh, float avg_f0, float y[XOMBE_UV_FFT]);
+ 
+ #endif
+--- a/src/dec/enhance.c
++++ b/src/dec/enhance.c
+@@ -23,7 +23,7 @@
+ /* d/m, a reciprocal multiply in q15 builds */
+ static float tap(float d, int m)
+ {
+-#if XOMBE_KERNELS_Q15
++#if XOMBE_KERNELS_Q15 || defined(XOMBE_FMATH_POLY)
+     static const float inv_m[PHASE_TAPS + 1] = {0.0f, 1.0f, 0.0f, 1.0f / 3, 0.0f, 1.0f / 5, 0.0f, 1.0f / 7, 0.0f,
+                                                 1.0f / 9, 0.0f, 1.0f / 11, 0.0f, 1.0f / 13, 0.0f, 1.0f / 15, 0.0f,
+                                                 1.0f / 17, 0.0f, 1.0f / 19};
+@@ -127,10 +127,17 @@
+ {
+     float fc = avg_f0 < SHAPE_LOW_MAX ? avg_f0 : SHAPE_LOW_MAX;
+     int l;
++#ifdef XOMBE_FMATH_POLY
++    float inv_fc = 1.0f / fc; /* no division in the loop */
++#endif
+     for (l = 1; l <= L; l++) {
+         float f = (float)l * f0, g = e[l];
+         if (f < fc)
++#ifdef XOMBE_FMATH_POLY
++            g += 2.0f * xombe__log2f(f * inv_fc);
++#else
+             g += 2.0f * xombe__log2f(f / fc);
++#endif
+         g += hf_tilt(f);
+         M[l] = xombe__exp2f(g);
+     }
+--- /dev/null
++++ b/src/dec/model.c
+@@ -0,0 +1,97 @@
++#include <string.h>
++#include "../internal.h"
++
++/* 0xD74 addition: frame logic for MBE parameters the host dequantized (xombe_model, e.g. IMBE for P25), on the
++   AMBE+2 set machinery and synthesis, as the D-STAR decoder (dstar/decoder.c) does with its own parameters.
++   Voicing is per harmonic: vb[] carries it as a bit mask (bit l - 1 = harmonic l), read back by harm_voicing; set
++   bytes count as voiced bands where the shared code only asks how much of a set is voiced. */
++
++static void harm_voicing(const uint8_t vb[8], float f0, int L, uint8_t vh[XOMBE_LMAX + 1])
++{
++    int l;
++    (void)f0;
++    memset(vh, 0, XOMBE_LMAX + 1);
++    for (l = 1; l <= L && l <= XOMBE_LMAX; l++)
++        vh[l] = (uint8_t)((vb[(l - 1) >> 3] >> ((l - 1) & 7)) & 1);
++}
++
++static const struct xombe_dec_rules model_rules = {harm_voicing, 0.0098f};
++
++static void play_pair(xombe_dec_core *d, const xombe_set *s)
++{
++    d->p1 = *s;
++    d->p1.repeat = 1;
++    d->p2 = *s;
++    d->p2.repeat = 0;
++}
++
++static void decided(xombe_dec_core *d, int c)
++{
++    d->decision.conceal = (enum xombe_conceal)c;
++    d->decision.run = d->run;
++    d->decision.mute_src = c == XOMBE_CONCEAL_MUTE ? d->mute_src : -1;
++    d->prev_concealed = c != XOMBE_CONCEAL_NONE;
++}
++
++static void model_start(xombe_dec *dec, const uint8_t bits[7], unsigned flags)
++{
++    const xombe_model *m = (const xombe_model *)(const void *)bits;
++    xombe_dec_core *d = &dec->c;
++    xombe_decision *dc = &d->decision;
++    int c = XOMBE_CONCEAL_NONE;
++    d->frame++;
++    d->eps_t = dec->err_t;
++    d->eps_1 = dec->err_1;
++    dc->e0 = dc->e1 = -1;
++    if ((flags & XOMBE_FLAG_LOST) || !m || m->cls == XOMBE_MODEL_BAD) {
++        dc->cls = XOMBE_CLASS_ERASURE;
++        c = xombe__conceal_decide(d, 1, 0);
++        play_pair(d, c == XOMBE_CONCEAL_MUTE ? &d->mute : &d->played);
++    } else if (m->cls == XOMBE_MODEL_SILENCE) {
++        xombe_set z;
++        dc->cls = XOMBE_CLASS_SILENCE;
++        xombe__conceal_decide(d, 0, 0);
++        xombe__dec_silence_set(&z);
++        play_pair(d, &z);
++        xombe__pred_store_other(&d->pi, XOMBE_CLASS_SILENCE);
++    } else {
++        dc->cls = XOMBE_CLASS_VOICE;
++        c = xombe__conceal_decide(d, 0, 0);
++        if (c != XOMBE_CONCEAL_NONE) {
++            play_pair(d, c == XOMBE_CONCEAL_MUTE ? &d->mute : &d->played);
++        } else {
++            xombe_params p;
++            xombe_set s;
++            uint8_t vb[8];
++            int l;
++            memset(&p, 0, sizeof(p));
++            memset(vb, 0, sizeof(vb));
++            p.L = m->L < 1 ? 1 : m->L > XOMBE_LMAX ? XOMBE_LMAX : m->L;
++            p.f0 = m->f0;
++            for (l = 1; l <= p.L; l++) {
++                p.a[l] = xombe__clamp_amp(m->a[l]);
++                if (m->vl[l])
++                    vb[(l - 1) >> 3] |= (uint8_t)(1u << ((l - 1) & 7));
++            }
++            XOMBE_TAP(d, XOMBE_STAGE_DEQUANT, p.f0, p.a + 1, p.L);
++            xombe__smooth(d, p.a, p.L, p.f0);
++            XOMBE_TAP(d, XOMBE_STAGE_SMOOTH, p.f0, p.a + 1, p.L);
++            xombe__dec_set_from_params(&s, XOMBE_CLASS_VOICE, p.f0, p.L, p.a, vb);
++            xombe__dec_play(d, &s, vb, &p, vb);
++        }
++    }
++    decided(d, c);
++}
++
++static const struct xombe_dec_ops model_ops = {model_start};
++
++xombe_dec *xombe__dec_init_model(void *mem)
++{
++    xombe_dec *d = mem;
++    if (!d)
++        return NULL;
++    xombe__dec_reset(d);
++    d->c.rules = &model_rules;
++    d->ops = &model_ops;
++    return d;
++}
+--- a/src/dec/synth_unvoiced.c
++++ b/src/dec/synth_unvoiced.c
+@@ -65,3 +65,34 @@
+     memset(d->uv_overlap, 0, sizeof(d->uv_overlap));
+     memcpy(d->uv_overlap, y + N, sizeof(float) * N);
+ }
++
++/* 0xD74: xombe__synth_unvoiced in two steps. _a returns 1 when it already finished the half (tone: the overlap only),
++   else it leaves the noise spectrum in X for _b, which completes the half exactly as xombe__synth_unvoiced would */
++int xombe__synth_unvoiced_a(xombe_dec *d, const xombe_set *cur, int N, float *out, xombe_cpx X[XOMBE_UV_BINS])
++{
++    int16_t seg[2 * XOMBE_HALF_MAX];
++    float rs = xombe__rsqrt_half[N - XOMBE_HALF_MIN];
++    int n;
++    if (cur->cls == XOMBE_CLASS_TONE) {
++        noise_reset(d);
++        for (n = 0; n < N; n++)
++            out[n] += d->uv_overlap[n] * fade(N - n, rs);
++        memset(d->uv_overlap, 0, sizeof(d->uv_overlap));
++        return 1;
++    }
++    noise_segment(d, N, seg);
++    xombe__dk_unvoiced_fwd(seg, N, X);
++    return 0;
++}
++
++void xombe__synth_unvoiced_b(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int N,
++                             float *out, const xombe_cpx X[XOMBE_UV_BINS])
++{
++    float y[XOMBE_UV_FFT], rs = xombe__rsqrt_half[N - XOMBE_HALF_MIN];
++    int n;
++    xombe__dk_unvoiced_inv(X, N, cur, M, vh, d->c.avg_f0, y);
++    for (n = 0; n < N; n++)
++        out[n] += d->uv_overlap[n] * fade(N - n, rs) + y[n] * fade(n, rs);
++    memset(d->uv_overlap, 0, sizeof(d->uv_overlap));
++    memcpy(d->uv_overlap, y + N, sizeof(float) * N);
++}
+--- a/src/dec/synth_voiced.c
++++ b/src/dec/synth_voiced.c
+@@ -40,62 +40,84 @@
+ void xombe__synth_voiced(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int cur_voiced,
+                          int N, float *out)
+ {
+-    float wcur[WT_SIZE], old[XOMBE_HALF_MAX + XOMBE_TAIL], fresh[XOMBE_HALF_MAX + XOMBE_TAIL];
+-    int pv = d->prev_voiced, cv = cur_voiced, any = pv || cv;
+-    float fp = d->prev_f0, fc = cur->f0, fs = 0.0f, fe = 0.0f;
+-    float pc = d->pitch_phase, ec_start = d->epoch, ec = d->epoch;
+-    float delta, phi = pc, phi_new = 0.0f, inv_N = 1.0f / (float)N, t_old[EPOCH_MAX], t_new[EPOCH_MAX];
+-    float per_p = 1.0f / fp, per_c = 1.0f / fc;
+-    int up = 0, down = 0, K = 0, K_new = 0, k, n;
++    xombe__synth_voiced_wt(d, cur, M, vh, cur_voiced, N, out, 0);
++}
+ 
+-    if (pv && cv) {
+-        fs = fp;
++/* 0xD74: xombe__synth_voiced in two time slices, the previous set's pitch track (_a) and the current one's (_b);
++   wt = the current set's wavetable when the caller already built it (xombe__dk_wavetable), 0 = build it here.
++   One decoder instance: the state between the halves is static. */
++static struct {
++    int pv, cv, any, up, down, K;
++    float fs, pc, ec_start, ec, delta, phi, t_old_last;
++} vs;
++
++void xombe__synth_voiced_a(xombe_dec *d, const xombe_set *cur, int cur_voiced, int N, float *out)
++{
++    float old[XOMBE_HALF_MAX + XOMBE_TAIL], inv_N = 1.0f / (float)N, t_old[EPOCH_MAX];
++    float fp = d->prev_f0, fc = cur->f0, fe = 0.0f, per_p = 1.0f / fp;
++    int k, n;
++    vs.pv = d->prev_voiced; vs.cv = cur_voiced; vs.any = vs.pv || vs.cv;
++    vs.fs = 0.0f; vs.pc = d->pitch_phase; vs.ec_start = vs.ec = d->epoch; vs.phi = vs.pc;
++    vs.up = vs.down = 0; vs.K = 0;
++    if (vs.pv && vs.cv) {
++        vs.fs = fp;
+         if (OCTAVE_UP_LO * fc < fp && fp < OCTAVE_UP_HI * fc && fp < OCTAVE_MAX) {
+-            up = 1;
++            vs.up = 1;
+             fe = fc / 2.0f;
+         } else if (OCTAVE_DOWN_LO * fp < fc && fc < OCTAVE_DOWN_HI * fp && fc < OCTAVE_MAX) {
+-            down = 1;
++            vs.down = 1;
+             fe = 2.0f * fc;
+         } else {
+             fe = fc;
+         }
+-    } else if (pv) {
+-        fs = fe = fp;
+-    } else if (cv) {
+-        fs = fe = fc;
++    } else if (vs.pv) {
++        vs.fs = fe = fp;
++    } else if (vs.cv) {
++        vs.fs = fe = fc;
+     }
+-    delta = fe - fs;
+-    if (any)
+-        K = epoch_track(pc, fs, delta, N, t_old, &phi);
++    vs.delta = fe - vs.fs;
++    if (vs.any)
++        vs.K = epoch_track(vs.pc, vs.fs, vs.delta, N, t_old, &vs.phi);
++    vs.t_old_last = vs.K > 0 ? t_old[vs.K - 1] : 0.0f;
+ 
+     memset(old, 0, sizeof(old));
+     memcpy(old, d->tail, sizeof(d->tail));
+-    if (pv)
+-        for (k = 0; k < K; k++)
++    if (vs.pv)
++        for (k = 0; k < vs.K; k++)
+             xombe__dk_add_grain(old, N, t_old[k], fp, per_p, d->wprev);
+     for (n = 0; n < N; n++)
+         out[n] += (1.0f - (float)n * inv_N) * old[n];
++}
++
++void xombe__synth_voiced_b(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int N, float *out,
++                           const float *wt)
++{
++    float wbuf[WT_SIZE], fresh[XOMBE_HALF_MAX + XOMBE_TAIL], inv_N = 1.0f / (float)N, t_new[EPOCH_MAX];
++    const float *wcur = wt ? wt : wbuf;
++    float fc = cur->f0, per_c = 1.0f / fc, phi_new = 0.0f, per_p = 1.0f / d->prev_f0;
++    int K_new = 0, k, n;
+ 
+     memset(fresh, 0, sizeof(fresh));
+-    if (cv) {
+-        float pp = pc, dp = delta, fsp = fs;
+-        xombe__dk_wavetable(cur, M, vh, wcur);
++    if (vs.cv) {
++        float pp = vs.pc, dp = vs.delta, fsp = vs.fs;
++        if (!wt)
++            xombe__dk_wavetable(cur, M, vh, wbuf);
+         /* across an octave jump the new track runs at twice (up) or half (down) the old one's rate */
+-        if (up) {
+-            pp = 2.0f * pc;
++        if (vs.up) {
++            pp = 2.0f * vs.pc;
+             if (pp >= 1.0f) {
+                 pp -= 1.0f;
+-                ec = -(pp / 2.0f) * per_p;
++                vs.ec = -(pp / 2.0f) * per_p;
+             }
+-            dp = 2.0f * delta;
+-            fsp = 2.0f * fs;
+-        } else if (down) {
+-            pp = pc / 2.0f;
+-            dp = delta / 2.0f;
+-            fsp = fs / 2.0f;
++            dp = 2.0f * vs.delta;
++            fsp = 2.0f * vs.fs;
++        } else if (vs.down) {
++            pp = vs.pc / 2.0f;
++            dp = vs.delta / 2.0f;
++            fsp = vs.fs / 2.0f;
+         }
+         K_new = epoch_track(pp, fsp, dp, N, t_new, &phi_new);
+-        xombe__dk_add_grain(fresh, N, ec, fc, per_c, wcur);
++        xombe__dk_add_grain(fresh, N, vs.ec, fc, per_c, wcur);
+         for (k = 0; k < K_new; k++)
+             xombe__dk_add_grain(fresh, N, t_new[k], fc, per_c, wcur);
+     }
+@@ -103,20 +125,27 @@
+         out[n] += ((float)n * inv_N) * fresh[n];
+     memcpy(d->tail, fresh + N, sizeof(d->tail));
+ 
+-    if (!any) {
++    if (!vs.any) {
+         d->pitch_phase = 0.0f;
+         d->epoch = 0.0f;
+     } else {
+-        d->pitch_phase = cv ? phi_new - K_new : phi - K;
+-        if (cv && K_new > 0)
++        d->pitch_phase = vs.cv ? phi_new - K_new : vs.phi - vs.K;
++        if (vs.cv && K_new > 0)
+             d->epoch = t_new[K_new - 1] - N;
+-        else if (pv && K > 0)
+-            d->epoch = t_old[K - 1] - N;
++        else if (vs.pv && vs.K > 0)
++            d->epoch = vs.t_old_last - N;
+         else
+-            d->epoch = ec_start - N;
++            d->epoch = vs.ec_start - N;
+     }
+-    if (cv)
+-        memcpy(d->wprev, wcur, sizeof(wcur));
++    if (vs.cv)
++        memcpy(d->wprev, wcur, sizeof(wbuf));
+     d->prev_f0 = cur->f0;
+-    d->prev_voiced = cv;
++    d->prev_voiced = vs.cv;
+ }
++
++void xombe__synth_voiced_wt(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int cur_voiced,
++                            int N, float *out, const float *wt)
++{
++    xombe__synth_voiced_a(d, cur, cur_voiced, N, out);
++    xombe__synth_voiced_b(d, cur, M, vh, N, out, wt);
++}
+--- a/src/dsp/biquad.c
++++ b/src/dsp/biquad.c
+@@ -6,15 +6,3 @@
+     f->x1 = f->s1 = f->s2 = f->y1 = f->y2 = 0.0f;
+     f->gain = gain;
+ }
+-
+-float xombe__hpf_step(xombe_hpf *f, float x)
+-{
+-    float s = x - f->x1 + (float)HPF_POLE1 * f->s1;
+-    float y = s - 2.0f * f->s1 + f->s2 + (float)HPF_A1 * f->y1 - (float)HPF_A2 * f->y2;
+-    f->x1 = x;
+-    f->s2 = f->s1;
+-    f->s1 = s;
+-    f->y2 = f->y1;
+-    f->y1 = y;
+-    return y * f->gain;
+-}
+--- a/src/dsp/fft.c
++++ b/src/dsp/fft.c
+@@ -1,4 +1,7 @@
+ #include "../internal.h"
++#ifdef XOMBE_TI_FFT /* the DSPLIB function to call: DSPF_sp_fftSPxSP (DSP) or DSPF_sp_fftSPxSP_cn (host) */
++#include "fft_ti.h"
++#endif
+ 
+ static void cfft(xombe_cpx *x, int m, const xombe_cpx *tw, int stride, int inverse)
+ {
+@@ -43,30 +46,84 @@
+     xombe__rfft_packed(out, n, tw, tw_n_real);
+ }
+ 
++/* the real FFT's split step: out[0..m-1] holds the m-point complex FFT of the even/odd packed input */
++static inline void rfft_post_pair(xombe_cpx *lo, xombe_cpx *hi, xombe_cpx w)
++{
++    xombe_cpx z1 = *lo, z2 = *hi, e, o, r1, r2;
++    e.re = 0.5f * (z1.re + z2.re);
++    e.im = 0.5f * (z1.im - z2.im);
++    o.re = 0.5f * (z1.im + z2.im);
++    o.im = -0.5f * (z1.re - z2.re);
++    r1.re = e.re + w.re * o.re - w.im * o.im;
++    r1.im = e.im + w.re * o.im + w.im * o.re;
++    r2.re = e.re - w.re * o.re + w.im * o.im;
++    r2.im = -(e.im - (w.re * o.im + w.im * o.re));
++    *lo = r1;
++    *hi = r2;
++}
++
++/* 0xD74: pairs k < m/2 in a loop over two restrict pointers (their elements k and m - k never meet there; the
++   C674x schedule had waited on every store, 28 cycles a pair), the middle pair after it; the same arithmetic */
++static void rfft_post(xombe_cpx *out, int n, const xombe_cpx *tw, int tw_n_real)
++{
++    int m = n / 2, k, s = tw_n_real / n;
++    xombe_cpx *restrict lo = out, *restrict hi = out + m;
++    xombe_cpx w;
++    out[m] = out[0];
++    for (k = 0; k < m / 2; k++)
++        rfft_post_pair(&lo[k], &hi[-k], tw[k * s]);
++    if (m / 2 == 0) {
++        w = tw[0];
++    } else {
++        w.re = 0.0f;
++        w.im = -1.0f;
++    }
++    rfft_post_pair(&out[m / 2], &out[m - m / 2], w);
++}
++
+ void xombe__rfft_packed(xombe_cpx *out, int n, const xombe_cpx *tw, int tw_n_real)
+ {
+-    int m = n / 2, k, s = tw_n_real / n;
+-    cfft(out, m, tw, 2 * s, 0);
+-    out[m] = out[0];
+-    for (k = 0; k <= m / 2; k++) {
+-        xombe_cpx z1 = out[k], z2 = out[m - k], e, o, w, r1, r2;
+-        e.re = 0.5f * (z1.re + z2.re);
+-        e.im = 0.5f * (z1.im - z2.im);
+-        o.re = 0.5f * (z1.im + z2.im);
+-        o.im = -0.5f * (z1.re - z2.re);
+-        if (k < m / 2 || k == 0) {
+-            w = tw[k * s];
+-        } else {
+-            w.re = 0.0f;
+-            w.im = -1.0f;
+-        }
+-        r1.re = e.re + w.re * o.re - w.im * o.im;
+-        r1.im = e.im + w.re * o.im + w.im * o.re;
+-        r2.re = e.re - w.re * o.re + w.im * o.im;
+-        r2.im = -(e.im - (w.re * o.im + w.im * o.re));
+-        out[k] = r1;
+-        out[m - k] = r2;
++    cfft(out, n / 2, tw, 2 * (tw_n_real / n), 0);
++    rfft_post(out, n, tw, tw_n_real);
++}
++
++/* xombe__rfft whose input buffer may be overwritten (0xD74): with XOMBE_TI_FFT, the 1024-point transform runs on
++   TI DSPLIB's DSPF_sp_fftSPxSP (buf and out 8-byte aligned) */
++void xombe__rfft_scratch(float *buf, xombe_cpx *out, int n, const xombe_cpx *tw, int tw_n_real)
++{
++#ifdef XOMBE_TI_FFT
++    static unsigned char brev[64] XOMBE_TI_ALIGN8 = {
++        0x0, 0x20, 0x10, 0x30, 0x8, 0x28, 0x18, 0x38, 0x4, 0x24, 0x14, 0x34, 0xc, 0x2c, 0x1c, 0x3c,
++        0x2, 0x22, 0x12, 0x32, 0xa, 0x2a, 0x1a, 0x3a, 0x6, 0x26, 0x16, 0x36, 0xe, 0x2e, 0x1e, 0x3e,
++        0x1, 0x21, 0x11, 0x31, 0x9, 0x29, 0x19, 0x39, 0x5, 0x25, 0x15, 0x35, 0xd, 0x2d, 0x1d, 0x3d,
++        0x3, 0x23, 0x13, 0x33, 0xb, 0x2b, 0x1b, 0x3b, 0x7, 0x27, 0x17, 0x37, 0xf, 0x2f, 0x1f, 0x3f};
++    if (n == 1024) {
++        XOMBE_TI_FFT(512, buf, (float *)xombe__ti_tw512, (float *)out, brev, 2, 0, 512);
++        rfft_post(out, n, tw, tw_n_real);
++        return;
+     }
++#endif
++    xombe__rfft(buf, out, n, tw, tw_n_real);
++}
++
++void xombe__rfft_scratch_part(float *buf, xombe_cpx *out, int n, const xombe_cpx *tw, int tw_n_real, int part)
++{
++#ifdef XOMBE_TI_FFT
++    if (n == 1024) {
++        static unsigned char brev[64] XOMBE_TI_ALIGN8 = {
++            0x0, 0x20, 0x10, 0x30, 0x8, 0x28, 0x18, 0x38, 0x4, 0x24, 0x14, 0x34, 0xc, 0x2c, 0x1c, 0x3c,
++            0x2, 0x22, 0x12, 0x32, 0xa, 0x2a, 0x1a, 0x3a, 0x6, 0x26, 0x16, 0x36, 0xe, 0x2e, 0x1e, 0x3e,
++            0x1, 0x21, 0x11, 0x31, 0x9, 0x29, 0x19, 0x39, 0x5, 0x25, 0x15, 0x35, 0xd, 0x2d, 0x1d, 0x3d,
++            0x3, 0x23, 0x13, 0x33, 0xb, 0x2b, 0x1b, 0x3b, 0x7, 0x27, 0x17, 0x37, 0xf, 0x2f, 0x1f, 0x3f};
++        if (part == 1)
++            XOMBE_TI_FFT(512, buf, (float *)xombe__ti_tw512, (float *)out, brev, 2, 0, 512);
++        else
++            rfft_post(out, n, tw, tw_n_real);
++        return;
++    }
++#endif
++    if (part == 1)
++        xombe__rfft(buf, out, n, tw, tw_n_real);
+ }
+ 
+ void xombe__irfft(const xombe_cpx *in, float *out, int n, const xombe_cpx *tw, int tw_n_real)
+--- a/src/dsp/fmath.h
++++ b/src/dsp/fmath.h
+@@ -9,11 +9,21 @@
+ #include <string.h>
+ #include "xombe_config.h"
+ 
+-#if XOMBE_KERNELS_Q15
++/* XOMBE_FMATH_POLY (0xD74 DSP build): the polynomials below also in a float build. They inline without a call or a
++   division (TI's cl6x calls its exact soft division for every float / and cannot software-pipeline a loop with a
++   call), within a few ulp of libm */
++#if XOMBE_KERNELS_Q15 || defined(XOMBE_FMATH_POLY)
+ 
+ /* round to nearest for |x| < 2^22: x + 1.5*2^23 holds the integer in its fraction field, offset by 2^22 */
+ #define XOMBE_FMATH_RND 12582912.0f
+ 
++#ifdef __TI_COMPILER_VERSION__   /* 0xD74: cl6x kept some of these calls in harmonic loops (enhance, shape), where */
++#pragma FUNC_ALWAYS_INLINE(xombe__fmath_from_bits)   /* caller and helper could share L1P lines: a miss per call */
++#pragma FUNC_ALWAYS_INLINE(xombe__fmath_rnd_int)
++#pragma FUNC_ALWAYS_INLINE(xombe__exp2f)
++#pragma FUNC_ALWAYS_INLINE(xombe__log2f)
++#pragma FUNC_ALWAYS_INLINE(xombe__sincosf)
++#endif
+ static inline float xombe__fmath_from_bits(uint32_t u)
+ {
+     float f;
+--- a/src/dsp/window.c
++++ b/src/dsp/window.c
+@@ -63,3 +63,89 @@
+                0.23f * (dirichlet(n, p - g, m) + dirichlet(n, p + g, m));
+     return 0.54f * dirichlet(n, p, m) + 0.23f * (dirichlet(n, p - g, m) + dirichlet(n, p + g, m));
+ }
++
++/* xombe__hamming_dtft(n, q, g) for q = q0..q1-1 into out[q - q0], g a power of two (0xD74, for the DSP): the same
++   exact integer reductions, without integer division, float division or a libm call per value. The quotient r/m
++   becomes r*(pi/m) and the ratios multiply by a reciprocal, a few ulps from xombe__hamming_dtft. With
++   XOMBE_TI_MATH the sines are TI MATHLIB's sinsp_i. */
++#ifdef XOMBE_TI_MATH
++#include "sinsp_i.h"
++#define XO_SIN(x) sinsp_i(x)
++#else
++#define XO_SIN(x) sinf(x)
++#endif
++#ifdef __TI_COMPILER_VERSION__
++static inline float xo_div(float a, float b)
++{
++    float r = _rcpsp(b);
++    r = r * (2.0f - b * r);
++    r = r * (2.0f - b * r);
++    return a * r;
++}
++#else
++#define xo_div(a, b) ((a) / (b))
++#endif
++
++/* sin(pi*r/m), r reduced to |r| <= m/2 exactly; the quotient estimate k may be off by one either way */
++#ifdef __TI_COMPILER_VERSION__        /* 0xD74: cl6x 8.5 made it a call in hamming_dtft_row's loop, which then met */
++#pragma FUNC_ALWAYS_INLINE(sin_ratio_fast)   /* the callee in L1P: the window table took 147k cycles a step */
++#endif
++static inline float sin_ratio_fast(long r, long m, float inv_2m, float pi_m)
++{
++    long two_m = 2 * m, k = (long)((float)r * inv_2m);
++    r -= k * two_m;
++    if (r > m)
++        r -= two_m;
++    else if (r < -m)
++        r += two_m;
++    if (r > m)
++        r -= two_m;
++    else if (r < -m)
++        r += two_m;
++    if (2 * r > m)
++        r = m - r;
++    else if (2 * r < -m)
++        r = -m - r;
++    return XO_SIN((float)r * pi_m);
++}
++
++static inline float sin_pow2_fast(long t, long g, float pi_g)
++{
++    t &= 2 * g - 1;
++    if (t > g)
++        t -= 2 * g;
++    if (2 * t > g)
++        t = g - t;
++    else if (2 * t < -g)
++        t = -g - t;
++    return XO_SIN((float)t * pi_g);
++}
++
++static inline float dirichlet_fast(int n, long p, long m, float inv_2m, float pi_m)
++{
++    return p == 0 ? (float)n
++                  : xo_div(sin_ratio_fast((long)n * p, m, inv_2m, pi_m), sin_ratio_fast(p, m, inv_2m, pi_m));
++}
++
++/* xombe__hamming with sin_ratio_fast (0xD74, for the DSP) */
++void xombe__hamming_fast(float *w, int n)
++{
++    long m = 2L * (n - 1);
++    float inv_2m = 1.0f / (float)(2 * m), pi_m = XOMBE_PI_F / (float)m;
++    int i;
++    for (i = 0; i < n; i++)
++        w[i] = 0.54f - 0.46f * sin_ratio_fast(4L * i + (n - 1), m, inv_2m, pi_m);
++}
++
++void xombe__hamming_dtft_row(int n, long g, int q0, int q1, float *out)
++{
++    long m = g * (n - 1);
++    float inv_2m = 1.0f / (float)(2 * m), pi_m = XOMBE_PI_F / (float)m, pi_g = XOMBE_PI_F / (float)g;
++    int q;
++    for (q = q0; q < q1; q++) {
++        long p = (long)q * (n - 1);
++        float c = q > 0 ? xo_div(sin_pow2_fast((long)n * q, g, pi_g), sin_pow2_fast(q, g, pi_g)) : (float)n;
++        out[q - q0] = 0.54f * c + 0.23f * (dirichlet_fast(n, p - g, m, inv_2m, pi_m) +
++                                           dirichlet_fast(n, p + g, m, inv_2m, pi_m));
++    }
++}
+--- a/src/dstar/xc_state.h
++++ b/src/dstar/xc_state.h
+@@ -60,6 +60,12 @@
+ #if XOMBE_HAVE_ENCODER
+ void xombe__xc_rev_init(xombe_xc_rev *x, xombe_cq_ws *ws);
+ int xombe__xc_rev_frame(xombe_xc_rev *x, const uint8_t in[9], unsigned flags, uint8_t out[9]);
++/* 0xD74 addition: the same in steps, one transcoder at a time (xrev.c) */
++int xombe__xc_rev_step(xombe_xc_rev *x, const uint8_t in[9], unsigned flags, uint8_t out[9], uint8_t d49[49],
++                       int *step);
++const xombe_set *xombe__xc_rev_set(const xombe_xc_rev *x);
++void xombe__xc_rev_step_reset(void);
++extern float xombe__xc_rev_gain_log2;       /* 0xD74 addition: level offset of the AMBE+2 output, log2 (0 = none) */
+ #endif
+ 
+ #endif
+--- a/src/dstar/xrev.c
++++ b/src/dstar/xrev.c
+@@ -55,6 +55,10 @@
+ 
+ /* a[1..L] at harmonics of f0 -> AMBE+2 frame b0, b1 at L2 harmonics of f2: resampled linearly in harmonic
+    number, quantized against the prediction memory and stored */
++/* 0xD74 addition: a level offset (log2 amplitude, 1 = 6.02 dB) on the voice the AMBE+2 search targets; the
++   prediction memory follows what was sent. YSF radios play the same frame louder than DMR radios */
++float xombe__xc_rev_gain_log2;
++
+ static void requant(xombe_xc_rev *x, float f0, const float *a, int L, int b0, int b1, int L2, float f2,
+                     const uint8_t v2[8], uint8_t d49[49])
+ {
+@@ -69,7 +73,7 @@
+         h = h < 1.0f ? 1.0f : h > (float)L ? (float)L : h;
+         i = (int)h;
+         fr = h - (float)i;
+-        tgt[l] = (1.0f - fr) * a[i] + fr * a[i < L ? i + 1 : L];
++        tgt[l] = (1.0f - fr) * a[i] + fr * a[i < L ? i + 1 : L] + xombe__xc_rev_gain_log2;
+     }
+     xombe__cq_amp_weights(tgt, L2, XOMBE_CQ_QWEIGHT, XOMBE_CQ_WEIGHT_FLOOR, w);
+     xombe__cq_search_ambe2(x->ws, &x->pi, tgt, L2, w, XOMBE_CQ_N_PAIRS, XOMBE_CQ_N_GAIN, &res, NULL, NULL);
+@@ -203,3 +207,170 @@
+         memcpy(tr->d49, d49, 49);
+     return 1;
+ }
++
++/* 0xD74 addition: xombe__xc_rev_frame in steps (one transcoder at a time), for a host that runs one short step
++   per time slice. Step 0 decodes and classifies the D-STAR frame (and finishes tone and silence frames); a voice
++   or pulse frame then runs the quantizer search step by step (xombe__cq_step) and is assembled in the step that
++   ends it. Same output as xombe__xc_rev_frame (traces are not kept). Returns 0 while steps remain, 1 when out
++   (and *d49 if not NULL) holds the frame; *step is 0 for the decode step and the voice choice after it (rs_voice:
++   the target and its weights, a step of its own), 1 + the search phase after them. */
++static struct {
++    int busy, b0, b1, o, pend, pend_b1;           /* pend: the decode step's voice choice runs in a step of its own */
++    const uint8_t *v2;
++    xombe_cq_result res;
++} rs;
++
++static void rs_finish(xombe_xc_rev *x, const uint8_t d49[49], int o, uint8_t out[9])
++{
++    uint8_t bits[7];
++    xombe__pack49(d49, bits);
++    xombe__fec_encode_dmr(bits, out);
++    x->out = o;
++}
++
++/* requant's head: the resampled target and its weights, then the search begins */
++static void rs_requant_begin(xombe_xc_rev *x, float f0, const float *a, int L, int b0, int b1, int L2, float f2,
++                             const uint8_t v2[8], int o)
++{
++    float tgt[XOMBE_LMAX + 1], w[XOMBE_LMAX + 1];
++    int l;
++    tgt[0] = 0.0f;
++    for (l = 1; l <= L2; l++) {
++        float h = (float)l * f2 / f0, fr;
++        int i;
++        h = h < 1.0f ? 1.0f : h > (float)L ? (float)L : h;
++        i = (int)h;
++        fr = h - (float)i;
++        tgt[l] = (1.0f - fr) * a[i] + fr * a[i < L ? i + 1 : L] + xombe__xc_rev_gain_log2;
++    }
++    xombe__cq_amp_weights(tgt, L2, XOMBE_CQ_QWEIGHT, XOMBE_CQ_WEIGHT_FLOOR, w);
++    xombe__cq_step_begin(x->ws, &x->pi, tgt, L2, w, XOMBE_CQ_N_PAIRS, XOMBE_CQ_N_GAIN);
++    rs.b0 = b0;
++    rs.b1 = b1;
++    rs.v2 = v2;
++    rs.o = o;
++    rs.busy = 1;
++}
++
++/* voice()'s choice of b0, b1 and the target grid, then the search begins */
++static void rs_voice(xombe_xc_rev *x, const int db[9], float f0, const float *a, int L)
++{
++    static const uint8_t unvoiced[8];
++    int code = db[1] == 0 ? pulse_code[db[0]] : 0, b0, b1;
++    if (code) {
++        b0 = code <= 23 ? 103 : code <= 25 ? 30 : 24;
++        rs_requant_begin(x, f0, a, L, b0, code, XOMBE_PULSE_L, XR_PULSE_F0, unvoiced, XOMBE_XC_OUT_PULSE);
++        return;
++    }
++    b1 = vuv_map[x->prev_b1 <= 0 ? 0 : x->prev_b1 == 15 ? 1 : 2][db[1]];
++    if (b1 == 0 && memchr(x->pi.v2, 0, 8))
++        b1 = 1;
++    else if (b1 == XOMBE_UNVOICED_B1 && memchr(x->pi.v2, 1, 8))
++        b1 = XOMBE_UNVOICED_B1 + 1;
++    b0 = a2_b0(f0);
++    rs_requant_begin(x, f0, a, L, b0, b1, xombe__lt[b0], xombe__w0[b0], xombe__vuv[b1], XOMBE_XC_OUT_VOICE);
++}
++
++int xombe__xc_rev_step(xombe_xc_rev *x, const uint8_t in[9], unsigned flags, uint8_t out[9], uint8_t d49[49],
++                       int *step)
++{
++    xombe_dsd_logic *s = &x->s;
++    const xombe_set *p = &x->d.p2;
++    xombe_ds_frame f;
++    xombe_fec_stats st;
++    uint8_t d[49], bits[7];
++    int lost, ic, o;
++    if (rs.pend) {                                  /* the decode step's voice frame: target and search start */
++        rs.pend = 0;
++        *step = 0;
++        rs_voice(x, x->last_db, p->f0, p->a, p->L);
++        if (rs.pend_b1 >= 0)
++            x->prev_b1 = rs.pend_b1;
++        return 0;
++    }
++    if (rs.busy) {
++        int b[9], k, ph;
++        xombe_params rec;
++        if (!xombe__cq_step(&rs.res, &ph)) {
++            *step = 1 + ph;
++            return 0;
++        }
++        *step = 1 + ph;
++        rs.busy = 0;
++        b[0] = rs.b0;
++        b[1] = rs.b1;
++        for (k = 2; k < 9; k++)
++            b[k] = rs.res.b[k];
++        xombe__dequant(b, &x->pi, 0, &rec);
++        xombe__pred_store_voice(&x->pi, &rec, rs.v2);
++        memset(d, 0, 49);
++        xombe__put_fields(b, d);
++        rs_finish(x, d, rs.o, out);
++        if (d49)
++            memcpy(d49, d, 49);
++        return 1;
++    }
++    *step = 0;
++    lost = (flags & XOMBE_FLAG_LOST) != 0;
++    if (lost) {
++        xombe__dsd_start_frame(s, &x->d, NULL, 0, 0, 0);
++    } else {
++        uint8_t data[XOMBE_DS_DATA_BITS];
++        unsigned fl = xombe_fec_decode(&x->fec, in, bits, &st);
++        xombe__ds_unpack(bits, data);
++        xombe__ds_frame_from_data(data, &f);
++        xombe__dsd_start_frame(s, &x->d, &f, fl, st.eps_t, st.eps1);
++        x->d.decision.e0 = st.eps0;
++        x->d.decision.e1 = st.eps1;
++    }
++    xombe__dec_skip_synth(&x->d);
++    if (s->log == XOMBE_DSD_LOG_MUTE)
++        ic = XOMBE_XR_IN_MUTE;
++    else if (s->log == XOMBE_DSD_LOG_NULL)
++        ic = XOMBE_XR_IN_NULL;
++    else if (x->d.decision.conceal != XOMBE_CONCEAL_NONE)
++        ic = XOMBE_XR_IN_REPEAT;
++    else
++        ic = s->log == XOMBE_DSD_LOG_TONE ? XOMBE_XR_IN_TONE : XOMBE_XR_IN_VOICE;
++    if (ic == XOMBE_XR_IN_VOICE) {
++        x->have_last = 1;
++        memcpy(x->last_db, f.b, sizeof(f.b));
++        rs.pend = 1;
++        rs.pend_b1 = f.b[1];
++        return 0;
++    }
++    if (ic == XOMBE_XR_IN_REPEAT && p->cls == XOMBE_CLASS_VOICE && x->have_last) {
++        rs.pend = 1;
++        rs.pend_b1 = -1;
++        return 0;
++    }
++    if (ic == XOMBE_XR_IN_TONE) {
++        x->have_tone = 1;
++        x->tone_id = f.tid;
++        x->tone_ad = f.AD;
++        x->prev_b1 = -1;
++        o = tone(x, f.tid, f.AD, d);
++    } else if (ic == XOMBE_XR_IN_REPEAT && p->cls == XOMBE_CLASS_TONE && x->have_tone) {
++        o = tone(x, x->tone_id, x->tone_ad, d);
++    } else {
++        if (ic != XOMBE_XR_IN_REPEAT)
++            x->prev_b1 = -1;
++        o = silence(x, d);
++    }
++    rs_finish(x, d, o, out);
++    if (d49)
++        memcpy(d49, d, 49);
++    return 1;
++}
++
++/* the D-STAR set the last step 0 decoded (model for a re-quantizer outside, e.g. IMBE) */
++const xombe_set *xombe__xc_rev_set(const xombe_xc_rev *x)
++{
++    return &x->d.p2;
++}
++
++void xombe__xc_rev_step_reset(void)
++{
++    rs.busy = 0;
++    rs.pend = 0;
++}
+--- a/src/enc/ambe2_enc.c
++++ b/src/enc/ambe2_enc.c
+@@ -37,21 +37,36 @@
+ static void choose_pitch_and_voicing(xombe_enc *e, xombe_fe_frame *a, xombe_a2_frame *f)
+ {
+     float w1[8], w2[8], f0, fh1;
+-    int *b = f->b;
+     xombe__fe_voice(e, a);
+-    b[0] = nearest_pitch_index(a->fstar);
+-    f0 = xombe__w0[b[0]];
+-    fh1 = e->pi.cls == XOMBE_CLASS_VOICE ? sqrtf(e->pi.f0 * f0) : f0;
++    xombe__a2_pitch(e, a, f, &f0, &fh1);
+     xombe__voicing_soft(e, &a->S1, fh1, e->voicing_scale, f->soft1, w1);
+     xombe__voicing_soft_sp(e, xombe__fe_s2_prepared(e, a), f0, e->voicing_scale, f->soft2, w2);
++    xombe__a2_choose_b1(a, f, e->pi.v2, w1, w2);
++}
++
++/* choose_pitch_and_voicing's pieces (0xD74, enc/stepped.c): b0 and the two halves' pitch after xombe__fe_voice,
++   then b1 from both halves' soft voicing */
++void xombe__a2_pitch(const xombe_enc *e, const xombe_fe_frame *a, xombe_a2_frame *f, float *f0, float *fh1)
++{
++    int *b = f->b;
++    b[0] = nearest_pitch_index(a->fstar);
++    *f0 = xombe__w0[b[0]];
++    *fh1 = e->pi.cls == XOMBE_CLASS_VOICE ? sqrtf(e->pi.f0 * *f0) : *f0;
++}
++
++void xombe__a2_choose_b1(const xombe_fe_frame *a, xombe_a2_frame *f, const uint8_t v2_prev[8], const float w1[8],
++                         const float w2[8])
++{
++    int *b = f->b;
+     if (!a->speech1)
+         memset(f->soft1, 0, sizeof(f->soft1));
+     if (!a->speech2)
+         memset(f->soft2, 0, sizeof(f->soft2));
+-    b[1] = xombe__choose_b1(f->soft2, w2, f->soft1, w1, e->pi.v2);
++    b[1] = xombe__choose_b1(f->soft2, w2, f->soft1, w1, v2_prev);
+     xombe__v2_from_b1(b[1], f->v2);
+ }
+ 
++#ifndef XOMBE_ENC_NO_CLOSED
+ /* voice frames only, silence's gain offset and fixed L stay open loop. the workspace starts zeroed
+    (xombe_enc_init), cap is set on every call */
+ static void quantize_closed(xombe_enc *e, int L, const float *target, int b[9])
+@@ -66,6 +81,7 @@
+     for (k = 2; k < 9; k++)
+         b[k] = res.b[k];
+ }
++#endif
+ 
+ static void emit_quantized(xombe_enc *e, int silence, int L, float target[XOMBE_LMAX + 1], int b[9],
+                            const uint8_t v2[8], uint8_t d[49])
+@@ -74,9 +90,11 @@
+     for (l = 1; l <= L; l++)
+         target[l] = xombe__clamp_amp(target[l]);
+     XOMBE_TAP(e, XOMBE_STAGE_TARGET, silence ? XOMBE_SILENCE_F0 : xombe__w0[b[0]], target + 1, L);
++#ifndef XOMBE_ENC_NO_CLOSED /* 0xD74: a build that never sets XOMBE_ENC_QUANT_CLOSED leaves the search out */
+     if (!silence && e->cfg.dmr_quant == XOMBE_ENC_QUANT_CLOSED)
+         quantize_closed(e, L, target, b);
+     else
++#endif
+         xombe__quantize(&e->pi, silence, L, target, b);
+     memset(d, 0, 49);
+     xombe__put_fields(b, d);
+@@ -117,12 +135,24 @@
+ 
+ void xombe__a2_voicing(xombe_enc *e, xombe_fe_frame *a, xombe_a2_frame *f, xombe_be_ns *ns)
+ {
++    if (xombe__a2_voicing_begin(e, a, f))
++        choose_pitch_and_voicing(e, a, f);
++    xombe__a2_voicing_end(e, f, ns);
++}
++
++/* xombe__a2_voicing in parts (0xD74): begin returns 1 for a voice frame, which then needs
++   choose_pitch_and_voicing's pieces, then end */
++int xombe__a2_voicing_begin(const xombe_enc *e, const xombe_fe_frame *a, xombe_a2_frame *f)
++{
+     f->cls = a->tone ? XOMBE_CLASS_TONE : (a->active || !e->cfg.dmr_dtx) ? XOMBE_CLASS_VOICE : XOMBE_CLASS_SILENCE;
+     memset(f->v2, 0, sizeof(f->v2));
+     memset(f->soft1, 0, sizeof(f->soft1));
+     memset(f->soft2, 0, sizeof(f->soft2));
+-    if (f->cls == XOMBE_CLASS_VOICE)
+-        choose_pitch_and_voicing(e, a, f);
++    return f->cls == XOMBE_CLASS_VOICE;
++}
++
++void xombe__a2_voicing_end(xombe_enc *e, xombe_a2_frame *f, xombe_be_ns *ns)
++{
+     ns->no_band_voiced[0] = !any_above_half(f->soft1);
+     ns->no_band_voiced[1] = !any_above_half(f->soft2);
+     ns->mem = &e->ns_mem;
+@@ -144,3 +174,64 @@
+     }
+     xombe__pack49(d, bits);
+ }
++
++/* xombe__a2_emit in two parts (0xD74, enc/stepped.c): the amplitude targets, then quantizer and bits; the same
++   calls in the same order as emit_voice / emit_silence */
++void xombe__a2_emit_targets(xombe_enc *e, const xombe_fe_frame *a, const xombe_a2_frame *f, const xombe_be_ns *ns,
++                            float target[XOMBE_LMAX + 1])
++{
++    if (f->cls == XOMBE_CLASS_VOICE) {
++        float f0 = xombe__w0[f->b[0]], Pw[XOMBE_SPEC_BINS];
++        int L = xombe__lt[f->b[0]];
++        xombe__kern_bin_power(&a->S2, a->win_sum2, Pw);
++        xombe__enc_integrate(Pw, L, f0, target);
++        xombe__enc_hf_precomp(target, L, f0);
++        if (e->cfg.ns)
++            xombe__ns_apply_voice(ns->G2, target, L, f0, f->v2);
++    } else if (f->cls != XOMBE_CLASS_TONE) {
++        xombe__cn_targets(e, target);
++        if (e->cfg.ns)
++            xombe__ns_apply_silence(e, target, XOMBE_SILENCE_L, XOMBE_SILENCE_F0);
++    }
++}
++
++/* then the quantizer in two parts and the bits: emit_quantized's open-loop path (the stepped encoder has no closed
++   search). qb holds a silence frame's indices from _quant to _bits; a voice frame's are f->b, as in emit_voice */
++void xombe__a2_emit_quant(xombe_enc *e, xombe_a2_frame *f, float target[XOMBE_LMAX + 1], int qb[9])
++{
++    int silence = f->cls != XOMBE_CLASS_VOICE, L, l, *b;
++    if (f->cls == XOMBE_CLASS_TONE)
++        return;
++    L = silence ? XOMBE_SILENCE_L : xombe__lt[f->b[0]];
++    b = silence ? qb : f->b;
++    if (silence) {
++        b[0] = XOMBE_SILENCE_B0;
++        b[1] = XOMBE_SILENCE_B1;
++    }
++    for (l = 1; l <= L; l++)
++        target[l] = xombe__clamp_amp(target[l]);
++    XOMBE_TAP(e, XOMBE_STAGE_TARGET, silence ? XOMBE_SILENCE_F0 : xombe__w0[b[0]], target + 1, L);
++    xombe__quantize_a(&e->pi, silence, L, target, b);
++}
++
++void xombe__a2_emit_bits(xombe_enc *e, const xombe_fe_frame *a, xombe_a2_frame *f, int qb[9], uint8_t bits[7])
++{
++    uint8_t d[49];
++    if (f->cls == XOMBE_CLASS_TONE) {
++        xombe__tone_frame_bits(a->tone_id, a->tone_ad, d);
++        xombe__pred_store_other(&e->pi, XOMBE_CLASS_TONE);
++    } else {
++        int silence = f->cls != XOMBE_CLASS_VOICE, *b = silence ? qb : f->b;
++        xombe__quantize_b(silence ? XOMBE_SILENCE_L : xombe__lt[f->b[0]], b);
++        memset(d, 0, 49);
++        xombe__put_fields(b, d);
++        if (silence) {
++            xombe__pred_store_other(&e->pi, XOMBE_CLASS_SILENCE);
++        } else {
++            xombe_params rec;
++            xombe__dequant(b, &e->pi, 0, &rec);
++            xombe__pred_store_voice(&e->pi, &rec, f->v2);
++        }
++    }
++    xombe__pack49(d, bits);
++}
+--- a/src/enc/analysis.c
++++ b/src/enc/analysis.c
+@@ -6,19 +6,38 @@
+ 
+ void xombe__enc_set_window(xombe_enc *e, int n)
+ {
++    if (xombe__enc_set_window_begin(e, n))
++        xombe__enc_set_window_part(e, 0, XOMBE_WTAB_LEN);
++}
++
++/* xombe__enc_set_window in parts (0xD74, float kernels): begin returns 1 when e->wtab must be rebuilt, then the
++   parts fill wtab[q0..q1-1], the one ending at XOMBE_WTAB_LEN completes it */
++int xombe__enc_set_window_begin(xombe_enc *e, int n)
++{
+     if (e->win_len == n)
+-        return;
++        return 0;
+     e->win_len = n;
+     e->win_sum2 = xombe__hamming_sum2(n);
+ #if !XOMBE_KERNELS_Q15 /* q15: the kernel builds e->win and its own table, e->wtab stays unused */
+-    {
+-        int q;
+-        xombe__hamming(e->win, n);
+-        for (q = 0; q < XOMBE_WTAB_LEN; q++)
+-            e->wtab[q] = xombe__hamming_dtft(n, q, (long)XOMBE_WTAB_OVERSAMPLE * XOMBE_FFT);
+-    }
++    xombe__hamming_fast(e->win, n);
++    return 1;
++#else
++    xombe__kern_window_init(e);
++    return 0;
+ #endif
+-    xombe__kern_window_init(e);
++}
++
++void xombe__enc_set_window_part(xombe_enc *e, int q0, int q1)
++{
++#if !XOMBE_KERNELS_Q15
++    xombe__hamming_dtft_row(e->win_len, (long)XOMBE_WTAB_OVERSAMPLE * XOMBE_FFT, q0, q1, e->wtab + q0);
++    if (q1 == XOMBE_WTAB_LEN)
++        xombe__kern_window_init(e);
++#else
++    (void)e;
++    (void)q0;
++    (void)q1;
++#endif
+ }
+ 
+ void xombe__enc_integrate(const float *P, int L, float f0, float *a)
+--- a/src/enc/encoder.c
++++ b/src/enc/encoder.c
+@@ -1,3 +1,4 @@
++#include <stddef.h>
+ #include <string.h>
+ #include "frontend.h"
+ #include "../common/prof.h"
+@@ -53,7 +54,33 @@
+            (cfg->dmr_quant == XOMBE_ENC_QUANT_CLOSED || cfg->dmr_quant == XOMBE_ENC_QUANT_OPEN);
+ }
+ 
++static xombe_enc *enc_init(void *mem, const xombe_enc_cfg *cfg, int dmr_open);
++
+ xombe_enc *xombe_enc_init(void *mem, const xombe_enc_cfg *cfg)
++{
++    return enc_init(mem, cfg, 0);
++}
++
++/* 0xD74: an encoder for the DMR output alone with the open-loop quantizer, which never touches the D-STAR back
++   end's state: mem needs only xombe__enc_dmr_open_size() bytes. NULL for any other configuration. For the stepped
++   encoder only: the window table is left for its first voice frame to build */
++xombe_enc *xombe__enc_init_dmr_open(void *mem, const xombe_enc_cfg *cfg)
++{
++    if (!cfg || (cfg->outputs & ~XOMBE_ENC_DMR) || cfg->dmr_quant != XOMBE_ENC_QUANT_OPEN)
++        return NULL;
++    return enc_init(mem, cfg, 1);
++}
++
++size_t xombe__enc_dmr_open_size(void)
++{
++#if XOMBE_HAVE_DSTAR
++    return offsetof(struct xombe_enc, ds);
++#else
++    return offsetof(struct xombe_enc, cq);
++#endif
++}
++
++static xombe_enc *enc_init(void *mem, const xombe_enc_cfg *cfg, int dmr_open)
+ {
+     xombe_enc *e = mem;
+     xombe_enc_cfg c;
+@@ -69,20 +96,22 @@
+     c.dstar_dtx = c.dstar_dtx != 0;
+     if (!c.outputs)
+         c.outputs = XOMBE_ENC_DMR;
+-    memset(e, 0, sizeof(*e));
++    memset(e, 0, dmr_open ? xombe__enc_dmr_open_size() : sizeof(*e));
+     e->cfg = c;
+     e->ns_strength = (float)c.ns_strength_permille / 1000.0f;
+     e->voicing_scale = (float)c.voicing_scale_permille / 1000.0f;
+     xombe__hpf_init(&e->hpf, INPUT_HPF_GAIN);
+     xombe__pitch_init(e);
+     e->base_win_sum2 = xombe__hamming_sum2(XOMBE_BASE_WINDOW);
+-    xombe__enc_set_window(e, XOMBE_BASE_WINDOW);
++    if (!dmr_open) /* 0xD74: the stepped encoder builds the window table in its own steps (enc/stepped.c) */
++        xombe__enc_set_window(e, XOMBE_BASE_WINDOW);
+     xombe__pred_init(&e->pi);
+     e->tone_prev_id = -1;
+ #if XOMBE_HAVE_DSTAR
+     if (c.outputs & XOMBE_ENC_DSTAR)
+         e->lookahead = XOMBE_ENC_LOOKAHEAD;
+-    xombe__ds_enc_init(e);
++    if (!dmr_open)
++        xombe__ds_enc_init(e);
+ #endif
+     return e;
+ }
+--- a/src/enc/frontend.c
++++ b/src/enc/frontend.c
+@@ -28,25 +28,54 @@
+ 
+ #define HANGOVER_FRAMES 2
+ 
+-/* returns 1 if active, counting hangover */
+-static int detect_activity(xombe_enc *e, xombe_fe_frame *f)
++/* first half's spectrum, power, and VAD decision (0xD74: detect_activity in two parts, the order of the VAD
++   updates and taps unchanged) */
++/* 0xD74: a half's bin powers and flat-input test (activity_half1/2's first part) */
++static void activity_power(xombe_enc *e, xombe_fe_frame *f, int half)
++{
++    const int h = (BASE_WINDOW - 1) / 2;
++    OD_PF(4, xombe__kern_bin_power(half == 1 ? &f->S1 : &f->S2, e->base_win_sum2, half == 1 ? f->P1 : f->P2));
++    f->flat = xombe__vad_flat(f->raw + (half == 1 ? HALF1_CENTRE : HALF2_CENTRE) - h, BASE_WINDOW);
++}
++
++static void activity_half1_rest(xombe_enc *e, xombe_fe_frame *f);
++
++static void activity_half1_decide(xombe_enc *e, xombe_fe_frame *f)
++{
++    OD_PF(5, xombe__vad_half(e, f->P1, f->flat, &f->speech1, &f->vad1));
++    activity_half1_rest(e, f);
++}
++
++static void activity_half1_rest(xombe_enc *e, xombe_fe_frame *f)
+ {
+     float tap[2];
+-    const int h = (BASE_WINDOW - 1) / 2;
+-    xombe__kern_spectrum(f->xh + HALF1_CENTRE, xombe__base_win, BASE_WINDOW, &f->S1);
+-    xombe__kern_spectrum(f->xh + HALF2_CENTRE, xombe__base_win, BASE_WINDOW, &f->S2);
+-    xombe__kern_bin_power(&f->S1, e->base_win_sum2, f->P1);
+-    xombe__kern_bin_power(&f->S2, e->base_win_sum2, f->P2);
+-
+-    xombe__vad_half(e, f->P1, xombe__vad_flat(f->raw + HALF1_CENTRE - h, BASE_WINDOW), &f->speech1, &f->vad1);
+     e->confident_run = (!f->speech1 && f->vad1 < XOMBE_CONFIDENT) ? e->confident_run + 1 : 0;
+     f->run1 = e->confident_run;
+-    xombe__vad_half(e, f->P2, xombe__vad_flat(f->raw + HALF2_CENTRE - h, BASE_WINDOW), &f->speech2, &f->vad2);
+-    e->confident_run = (!f->speech2 && f->vad2 < XOMBE_CONFIDENT) ? e->confident_run + 1 : 0;
+-    f->run2 = e->confident_run;
+     tap[0] = (float)f->speech1;
+     tap[1] = f->vad1;
+     XOMBE_TAP(e, XOMBE_STAGE_VAD, 0.0f, tap, 2);
++}
++
++static void activity_half1(xombe_enc *e, xombe_fe_frame *f)
++{
++    activity_power(e, f, 1);
++    activity_half1_decide(e, f);
++}
++
++/* second half's, then returns 1 if active, counting hangover */
++static int activity_half2_rest(xombe_enc *e, xombe_fe_frame *f);
++
++static int activity_half2_decide(xombe_enc *e, xombe_fe_frame *f)
++{
++    OD_PF(5, xombe__vad_half(e, f->P2, f->flat, &f->speech2, &f->vad2));
++    return activity_half2_rest(e, f);
++}
++
++static int activity_half2_rest(xombe_enc *e, xombe_fe_frame *f)
++{
++    float tap[2];
++    e->confident_run = (!f->speech2 && f->vad2 < XOMBE_CONFIDENT) ? e->confident_run + 1 : 0;
++    f->run2 = e->confident_run;
+     tap[0] = (float)f->speech2;
+     tap[1] = f->vad2;
+     XOMBE_TAP(e, XOMBE_STAGE_VAD, 0.0f, tap, 2);
+@@ -61,6 +90,12 @@
+     return 0;
+ }
+ 
++static int activity_half2(xombe_enc *e, xombe_fe_frame *f)
++{
++    activity_power(e, f, 2);
++    return activity_half2_decide(e, f);
++}
++
+ static int frame_base(const xombe_enc *e)
+ {
+     return XOMBE_ENC_BUF - (XOMBE_ENC_DELAY + 1 + e->lookahead) * FRAME;
+@@ -69,6 +104,17 @@
+ /* pitch analyses sit in a ring of XOMBE_ENC_DELAY slots, the tracked frame is the oldest, whose slot the next
+    call overwrites. its period goes to e->period[0], the encoded frame is e->lookahead older */
+ int xombe__fe_push(xombe_enc *e, const int16_t pcm[XOMBE_FRAME])
++{
++    int k = xombe__fe_push_input(e, pcm);
++    if (k >= 1)
++        xombe__pitch_errors(e, xombe__fe_pitch_centre(e), e->pitch_slot);
++    return xombe__fe_push_end(e, k);
++}
++
++/* xombe__fe_push in parts (0xD74): the input, returning the call count k before it; when k >= 1 the pitch errors
++   of slot e->pitch_slot around xombe__fe_pitch_centre (xombe__pitch_errors, or its parts); then the end, with the
++   same k, returns xombe__fe_push's answer */
++int xombe__fe_push_input(xombe_enc *e, const int16_t pcm[XOMBE_FRAME])
+ {
+     int k = e->calls;
+     int i;
+@@ -80,13 +126,22 @@
+     }
+     if (k < XOMBE_ENC_DELAY + e->lookahead)
+         e->calls++;
+-    if (k >= 1) {
+-        xombe__pitch_errors(e, e->xh + PITCH_FRAME_BASE + HALF2_CENTRE, e->pitch_slot);
++    return k;
++}
++
++const float *xombe__fe_pitch_centre(const xombe_enc *e)
++{
++    return e->xh + PITCH_FRAME_BASE + HALF2_CENTRE;
++}
++
++int xombe__fe_push_end(xombe_enc *e, int k)
++{
++    if (k >= 1)
+         e->pitch_slot = (e->pitch_slot + 1) % XOMBE_ENC_DELAY;
+-    }
+     if (k >= XOMBE_ENC_DELAY) {
+         int cur = e->pitch_slot;
+ #if XOMBE_ENC_LOOKAHEAD
++        int i;
+         for (i = e->lookahead; i > 0; i--)
+             e->period[i] = e->period[i - 1];
+ #endif
+@@ -102,15 +157,95 @@
+ 
+ void xombe__fe_analyze(xombe_enc *e, xombe_fe_frame *a)
+ {
++    xombe__fe_analyze_half1(e, a);
++    xombe__fe_analyze_half2(e, a);
++}
++
++/* xombe__fe_analyze in two parts (0xD74), each again in two: the half's spectrum (_spec), then its power and VAD */
++void xombe__fe_analyze_half1_spec(xombe_enc *e, xombe_fe_frame *a)
++{
+     a->xh = e->xh + frame_base(e);
+     a->raw = xombe__fe_raw(e, XOMBE_ENC_DELAY + e->lookahead);
+-    a->active = detect_activity(e, a);
++    OD_PF(3, xombe__kern_spectrum(a->xh + HALF1_CENTRE, xombe__base_win, BASE_WINDOW, &a->S1));
++}
++
++void xombe__fe_analyze_half1(xombe_enc *e, xombe_fe_frame *a)
++{
++    xombe__fe_analyze_half1_spec(e, a);
++    activity_half1(e, a);
++}
++
++void xombe__fe_analyze_half1_vad(xombe_enc *e, xombe_fe_frame *a)
++{
++    activity_half1(e, a);
++}
++
++void xombe__fe_analyze_half2_spec(xombe_enc *e, xombe_fe_frame *a)
++{
++    OD_PF(3, xombe__kern_spectrum(a->xh + HALF2_CENTRE, xombe__base_win, BASE_WINDOW, &a->S2));
++}
++
++void xombe__fe_analyze_half2(xombe_enc *e, xombe_fe_frame *a)
++{
++    xombe__fe_analyze_half2_spec(e, a);
++    xombe__fe_analyze_half2_vad(e, a);
++}
++
++void xombe__fe_analyze_power(xombe_enc *e, xombe_fe_frame *a, int half)
++{
++    activity_power(e, a, half);
++}
++
++void xombe__fe_analyze_half1_decide(xombe_enc *e, xombe_fe_frame *a)
++{
++    activity_half1_decide(e, a);
++}
++
++static void half2_rest(xombe_enc *e, xombe_fe_frame *a);
++
++void xombe__fe_analyze_vad_a(xombe_enc *e, xombe_fe_frame *a, int half)
++{
++    if (half == 1)
++        OD_PF(5, xombe__vad_half_a(e, a->P1, a->flat, &a->speech1, &a->vad1, a->vadE));
++    else
++        OD_PF(5, xombe__vad_half_a(e, a->P2, a->flat, &a->speech2, &a->vad2, a->vadE));
++}
++
++void xombe__fe_analyze_half1_decide_b(xombe_enc *e, xombe_fe_frame *a)
++{
++    OD_PF(5, xombe__vad_half_b(e, a->vadE, &a->speech1, &a->vad1));
++    activity_half1_rest(e, a);
++}
++
++void xombe__fe_analyze_half2_decide_b(xombe_enc *e, xombe_fe_frame *a)
++{
++    OD_PF(5, xombe__vad_half_b(e, a->vadE, &a->speech2, &a->vad2));
++    a->active = activity_half2_rest(e, a);
++    half2_rest(e, a);
++}
++
++void xombe__fe_analyze_half2_decide(xombe_enc *e, xombe_fe_frame *a)
++{
++    a->active = activity_half2_decide(e, a);
++    half2_rest(e, a);
++}
++
++void xombe__fe_analyze_half2_vad(xombe_enc *e, xombe_fe_frame *a)
++{
++    a->active = activity_half2(e, a);
++    half2_rest(e, a);
++}
++
++static void half2_rest(xombe_enc *e, xombe_fe_frame *a)
++{
+     a->tone_det = a->tone_det_id = a->tone_det_ad = 0;
+     a->tone = a->tone_id = a->tone_ad = 0;
++#ifndef XOMBE_ENC_NO_TONES /* 0xD74: a build that never sets cfg.tones leaves the tone detector out */
+     if (e->cfg.tones && (e->cfg.outputs & XOMBE_ENC_DMR)) {
+         XOMBE_PF(10, a->tone_det = xombe__tone_detect(e, a->raw, &a->tone_det_id, &a->tone_det_ad));
+         a->tone = xombe__tone_decide(e, a->tone_det, a->tone_det_id, a->tone_det_ad, &a->tone_id, &a->tone_ad);
+     }
++#endif
+     a->period = e->period[e->lookahead];
+     a->have_voice = 0;
+     a->have_lf2 = 0;
+@@ -123,13 +258,47 @@
+ {
+     if (a->have_voice)
+         return;
++    if (xombe__fe_voice_begin(e, a))
++        xombe__enc_set_window_part(e, 0, XOMBE_WTAB_LEN);
++    xombe__fe_voice_spectrum(e, a, 1);
++    xombe__fe_voice_spectrum(e, a, 2);
++    xombe__fe_voice_end(e, a, xombe__pitch_refine(e, &a->S2, a->period));
++}
++
++/* xombe__fe_voice in parts (0xD74), when !a->have_voice: begin (1: the window table needs its
++   xombe__enc_set_window_parts), the spectra of halves 1 and 2, xombe__pitch_refine on S2 (or its parts), end */
++int xombe__fe_voice_begin(xombe_enc *e, xombe_fe_frame *a)
++{
+     a->nw = xombe__pitch_window_len(a->period);
+-    xombe__enc_set_window(e, a->nw);
+-    if (a->nw != BASE_WINDOW) {
+-        xombe__kern_spectrum(a->xh + HALF1_CENTRE, e->win, a->nw, &a->S1);
+-        xombe__kern_spectrum(a->xh + HALF2_CENTRE, e->win, a->nw, &a->S2);
+-    }
+-    a->fstar = 1.0f / xombe__pitch_refine(e, &a->S2, a->period);
++    return xombe__enc_set_window_begin(e, a->nw);
++}
++
++void xombe__fe_voice_spectrum(xombe_enc *e, xombe_fe_frame *a, int half)
++{
++    if (a->nw != BASE_WINDOW)
++        xombe__kern_spectrum(a->xh + (half == 1 ? HALF1_CENTRE : HALF2_CENTRE), e->win, a->nw, half == 1 ? &a->S1 : &a->S2);
++}
++
++void xombe__fe_analyze_spec_part(xombe_enc *e, xombe_fe_frame *a, int half, int part, float *buf)
++{
++    if (half == 1 && part == 0) {
++        a->xh = e->xh + frame_base(e);
++        a->raw = xombe__fe_raw(e, XOMBE_ENC_DELAY + e->lookahead);
++    }
++    OD_PF(3, xombe__kern_spectrum_part(a->xh + (half == 1 ? HALF1_CENTRE : HALF2_CENTRE), xombe__base_win, BASE_WINDOW,
++                                       half == 1 ? &a->S1 : &a->S2, part, buf));
++}
++
++void xombe__fe_voice_spectrum_part(xombe_enc *e, xombe_fe_frame *a, int half, int part, float *buf)
++{
++    if (a->nw != BASE_WINDOW)
++        xombe__kern_spectrum_part(a->xh + (half == 1 ? HALF1_CENTRE : HALF2_CENTRE), e->win, a->nw,
++                                  half == 1 ? &a->S1 : &a->S2, part, buf);
++}
++
++void xombe__fe_voice_end(xombe_enc *e, xombe_fe_frame *a, float refined_period)
++{
++    a->fstar = 1.0f / refined_period;
+     a->win_sum2 = e->win_sum2;
+     a->have_voice = 1;
+     a->have_lf2 = 0;
+@@ -164,3 +333,25 @@
+     xombe__cn_half(e, a->P1, !a->speech1, a->run1);
+     xombe__cn_half(e, a->P2, !a->speech2, a->run2);
+ }
++
++/* xombe__fe_background in three steps (0xD74), in its order: part 0 the first half's noise suppression, part 1
++   the second's, part 2 the comfort-noise tracking */
++void xombe__fe_background_part(xombe_enc *e, const xombe_fe_frame *a, xombe_be_ns *be[XOMBE_BE_COUNT], int part)
++{
++    if (part < 2) {
++        if (e->cfg.ns) {
++            float X[XOMBE_NS_BINS];
++            const xombe_be_ns *primary = be[XOMBE_BE_AMBE2] ? be[XOMBE_BE_AMBE2] : be[XOMBE_BE_DSTAR];
++            int i, h2 = part == 1;
++            xombe__ns_bins(h2 ? a->P2 : a->P1, X);
++            xombe__ns_update(e, X, h2 ? a->speech2 : a->speech1, h2 ? a->run2 : a->run1, primary->no_band_voiced[h2]);
++            for (i = 0; i < XOMBE_BE_COUNT; i++)
++                if (be[i])
++                    xombe__ns_gain(e, be[i]->mem, X, h2 ? a->speech2 : a->speech1, h2 ? a->vad2 : a->vad1, be[i]->vbin,
++                                   h2 ? be[i]->G2 : be[i]->G1);
++        }
++        return;
++    }
++    xombe__cn_half(e, a->P1, !a->speech1, a->run1);
++    xombe__cn_half(e, a->P2, !a->speech2, a->run2);
++}
+--- a/src/enc/frontend.h
++++ b/src/enc/frontend.h
+@@ -28,6 +28,8 @@
+     int speech1, speech2;  /* per-half VAD decisions */
+     float vad1, vad2;      /* per-half VAD metrics, log2 units */
+     int run1, run2;        /* confident-background run after each half */
++    int flat;              /* 0xD74: the half's xombe__vad_flat, from its power step to its VAD step */
++    float vadE[8];         /* 0xD74: its VAD band powers, from xombe__vad_half_a to _b */
+     int active;            /* either half speech, or within hangover */
+     /* AMBE+2 tone detector result (all 0 when cfg.tones or AMBE+2 is off), then the decision after confirmation
+        and hold: tone 1 with the ID and amplitude to send */
+@@ -72,6 +74,32 @@
+ /* S2 under nw prepared for the voicing metric, shared by the back ends. kernels keep one prepared spectrum, so
+    call right before the S2 line fits */
+ const xombe_lf_spec *xombe__fe_s2_prepared(xombe_enc *e, xombe_fe_frame *a);
++/* 0xD74: xombe__fe_push, _analyze and _voice in parts (enc/stepped.c), see frontend.c */
++int xombe__fe_push_input(xombe_enc *e, const int16_t pcm[XOMBE_FRAME]);
++const float *xombe__fe_pitch_centre(const xombe_enc *e);
++int xombe__fe_push_end(xombe_enc *e, int k);
++void xombe__fe_analyze_half1(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_analyze_half2(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_analyze_half1_spec(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_analyze_half1_vad(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_analyze_half2_spec(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_analyze_half2_vad(xombe_enc *e, xombe_fe_frame *a);
++/* the halves' _vad in two steps each (0xD74): the bin powers and the flat-input test, then the VAD */
++void xombe__fe_analyze_power(xombe_enc *e, xombe_fe_frame *a, int half);
++void xombe__fe_background_part(xombe_enc *e, const xombe_fe_frame *a, xombe_be_ns *be[XOMBE_BE_COUNT], int part);
++void xombe__fe_analyze_half1_decide(xombe_enc *e, xombe_fe_frame *a);
++/* the VAD in two steps: _a (xombe__vad_half_a), then _decide with a = 1 (the rest) */
++void xombe__fe_analyze_vad_a(xombe_enc *e, xombe_fe_frame *a, int half);
++void xombe__fe_analyze_half1_decide_b(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_analyze_half2_decide_b(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_analyze_half2_decide(xombe_enc *e, xombe_fe_frame *a);
++int xombe__fe_voice_begin(xombe_enc *e, xombe_fe_frame *a);
++void xombe__fe_voice_spectrum(xombe_enc *e, xombe_fe_frame *a, int half);
++/* the two spectra in three steps each (0xD74, see xombe__kern_spectrum_part): the analysis half's under the base
++   window (part 0 of half 1 also sets a->xh, a->raw as xombe__fe_analyze_half1_spec), and xombe__fe_voice_spectrum's */
++void xombe__fe_analyze_spec_part(xombe_enc *e, xombe_fe_frame *a, int half, int part, float *buf);
++void xombe__fe_voice_spectrum_part(xombe_enc *e, xombe_fe_frame *a, int half, int part, float *buf);
++void xombe__fe_voice_end(xombe_enc *e, xombe_fe_frame *a, float refined_period);
+ /* phase C, be[XOMBE_BE_*] NULL for disabled back ends, at least one enabled */
+ void xombe__fe_background(xombe_enc *e, const xombe_fe_frame *a, xombe_be_ns *be[XOMBE_BE_COUNT]);
+ 
+@@ -84,6 +112,16 @@
+ } xombe_a2_frame;
+ 
+ void xombe__a2_voicing(xombe_enc *e, xombe_fe_frame *a, xombe_a2_frame *f, xombe_be_ns *ns);
++/* 0xD74: xombe__a2_voicing in parts (ambe2_enc.c, enc/stepped.c) */
++int xombe__a2_voicing_begin(const xombe_enc *e, const xombe_fe_frame *a, xombe_a2_frame *f);
++void xombe__a2_pitch(const xombe_enc *e, const xombe_fe_frame *a, xombe_a2_frame *f, float *f0, float *fh1);
++void xombe__a2_choose_b1(const xombe_fe_frame *a, xombe_a2_frame *f, const uint8_t v2_prev[8], const float w1[8],
++                         const float w2[8]);
++void xombe__a2_voicing_end(xombe_enc *e, xombe_a2_frame *f, xombe_be_ns *ns);
++void xombe__a2_emit_targets(xombe_enc *e, const xombe_fe_frame *a, const xombe_a2_frame *f, const xombe_be_ns *ns,
++                            float target[XOMBE_LMAX + 1]);
++void xombe__a2_emit_quant(xombe_enc *e, xombe_a2_frame *f, float target[XOMBE_LMAX + 1], int qb[9]);
++void xombe__a2_emit_bits(xombe_enc *e, const xombe_fe_frame *a, xombe_a2_frame *f, int qb[9], uint8_t bits[7]);
+ void xombe__a2_emit(xombe_enc *e, const xombe_fe_frame *a, xombe_a2_frame *f, const xombe_be_ns *ns,
+                     uint8_t bits[7]);
+ 
+--- a/src/enc/kern_float.c
++++ b/src/enc/kern_float.c
+@@ -4,20 +4,41 @@
+ 
+ void xombe__kern_spectrum(const float *centre, const float *w, int n, xombe_spec *S)
+ {
+-    float buf[XOMBE_FFT];
++    float buf[XOMBE_FFT] __attribute__((aligned(8)));
+     int half = (n - 1) / 2, j;
+     memset(buf, 0, sizeof(buf));
+     for (j = -half; j <= half; j++)
+         buf[(j + XOMBE_FFT) % XOMBE_FFT] = centre[j] * w[half + j];
+-    xombe__rfft(buf, S->b, XOMBE_FFT, xombe__fft_tw, XOMBE_TW_N);
++    xombe__rfft_scratch(buf, S->b, XOMBE_FFT, xombe__fft_tw, XOMBE_TW_N);
++}
++
++void xombe__kern_spectrum_part(const float *centre, const float *w, int n, xombe_spec *S, int part, float *buf)
++{
++    int half = (n - 1) / 2, j;
++    if (part == 0) {
++        /* 0xD74: the wrap-around as two plain loops with restrict (the modulo index and the possible overlap of
++           buf with the signal kept the C674x at 10 cycles a sample); the same products */
++        float *restrict o = buf;
++        const float *restrict c = centre, *restrict wv = w + half;
++        memset(buf, 0, XOMBE_FFT * sizeof(float));
++        for (j = -half; j < 0; j++)
++            o[XOMBE_FFT + j] = c[j] * wv[j];
++        for (j = 0; j <= half; j++)
++            o[j] = c[j] * wv[j];
++        return;
++    }
++    xombe__rfft_scratch_part(buf, S->b, XOMBE_FFT, xombe__fft_tw, XOMBE_TW_N, part);
+ }
+ 
+ void xombe__kern_bin_power(const xombe_spec *S, float sum_w2, float *P)
+ {
++    /* 0xD74: restrict, P never overlaps the spectrum (without it the C674x schedule waited on every store) */
++    const xombe_cpx *restrict b = S->b;
++    float *restrict p = P;
+     int k;
+-    float scale = 1.0f / (XOMBE_FFT * sum_w2);
++    float scale = xombe__div(1.0f, XOMBE_FFT * sum_w2);
+     for (k = 0; k < XOMBE_SPEC_BINS; k++)
+-        P[k] = (S->b[k].re * S->b[k].re + S->b[k].im * S->b[k].im) * scale;
++        p[k] = (b[k].re * b[k].re + b[k].im * b[k].im) * scale;
+ }
+ 
+ void xombe__kern_window_init(xombe_enc *e)
+@@ -25,24 +46,51 @@
+     (void)e;
+ }
+ 
+-void xombe__kern_pitch_acf(xombe_enc *e, const float *centre, int slot)
+-{
+-    float u[XOMBE_PITCH_WIN], e0 = 0.0f;
+-    int i, j, t;
++/* xombe__kern_pitch_acf in parts (0xD74, for a DSP that runs one short step at a time): the low-passed, windowed
++   signal into u and the energy into pe0[slot], then the lags t0..t1-1 */
++void xombe__kern_pitch_acf_u(xombe_enc *e, const float *centre, int slot, float u[XOMBE_PITCH_WIN])
++{
++    /* 0xD74: restrict, u never overlaps the signal (without it each output waited on the last store: 98 cycles
++       an output on the C674x) */
++    const float *restrict c = centre;
++    float *restrict uo = u;
++    float e0 = 0.0f;
++    int i, j;
+     for (i = 0; i < XOMBE_PITCH_WIN; i++) {
+         float s = 0.0f;
+         for (j = -XOMBE_PITCH_LPF_HALF; j <= XOMBE_PITCH_LPF_HALF; j++)
+-            s += xombe__pitch_lpf[j + XOMBE_PITCH_LPF_HALF] * centre[i - XOMBE_PITCH_HALF - j];
++            s += xombe__pitch_lpf[j + XOMBE_PITCH_LPF_HALF] * c[i - XOMBE_PITCH_HALF - j];
+         e0 += s * s * xombe__pitch_w2[i];
+-        u[i] = s * xombe__pitch_w2[i];
+-    }
+-    for (t = 0; t < XOMBE_PITCH_WIN; t++) {
+-        float r = 0.0f;
+-        for (i = 0; i + t < XOMBE_PITCH_WIN; i++)
+-            r += u[i] * u[i + t];
+-        e->pacf[slot].f[t] = r;
++        uo[i] = s * xombe__pitch_w2[i];
+     }
+     e->pe0[slot] = e0;
++}
++
++void xombe__kern_pitch_acf_lags(xombe_enc *e, const float u[XOMBE_PITCH_WIN], int slot, int t0, int t1)
++{
++    /* four partial sums (0xD74): a single running sum is a serial add chain, 16 cycles a term on the C674x */
++    int i, t;
++    for (t = t0; t < t1; t++) {
++        const float *v = u + t;
++        int n = XOMBE_PITCH_WIN - t;
++        float r0 = 0.0f, r1 = 0.0f, r2 = 0.0f, r3 = 0.0f;
++        for (i = 0; i + 4 <= n; i += 4) {
++            r0 += u[i] * v[i];
++            r1 += u[i + 1] * v[i + 1];
++            r2 += u[i + 2] * v[i + 2];
++            r3 += u[i + 3] * v[i + 3];
++        }
++        for (; i < n; i++)
++            r0 += u[i] * v[i];
++        e->pacf[slot].f[t] = (r0 + r1) + (r2 + r3);
++    }
++}
++
++void xombe__kern_pitch_acf(xombe_enc *e, const float *centre, int slot)
++{
++    float u[XOMBE_PITCH_WIN];
++    xombe__kern_pitch_acf_u(e, centre, slot, u);
++    xombe__kern_pitch_acf_lags(e, u, slot, 0, XOMBE_PITCH_WIN);
+ }
+ 
+ /* P on a quarter-sample grid, so K, k*P, and its integer part are exact */
+@@ -50,14 +98,14 @@
+ {
+     const float *r = e->pacf[slot].f;
+     float e0 = e->pe0[slot], sum = r[0], val;
+-    int k, K = (int)((float)(XOMBE_PITCH_WIN - 1) / P);
++    int k, K = (int)xombe__div((float)(XOMBE_PITCH_WIN - 1), P);
+     for (k = 1; k <= K; k++) {
+         float t = (float)k * P, f;
+         int i = (int)t;
+         f = t - (float)i;
+         sum += 2.0f * (f > 0.0f ? (1.0f - f) * r[i] + f * r[i + 1] : r[i]);
+     }
+-    val = (e0 - P * sum) / (e0 * (1.0f - P * xombe__pitch_sum_w4));
++    val = xombe__div(e0 - P * sum, e0 * (1.0f - P * xombe__pitch_sum_w4));
+     return val > 0.0f ? val : 0.0f;
+ }
+ 
+@@ -84,48 +132,120 @@
+     return (1.0f - f) * e->wtab[i] + f * e->wtab[i + 1];
+ }
+ 
++/* 0xD74: the same fit restructured for the C674x (GCC there neither pipelines nor reassociates a serial float
++   loop): each harmonic's bin range found once (harmonic_of is monotonic in k, the range ends are checked with it
++   exactly), its window values in an independent loop, then the sums in two-way split accumulators. Same terms,
++   only the order of the additions differs. */
+ float xombe__kern_line_fit(const xombe_enc *e, const xombe_lf_spec *sp, float period, int kmin, int kmax,
+                            float band_resid[8], float band_energy[8])
+ {
+     const xombe_cpx *S = sp->S->b;
+-    float per_harm = XOMBE_FFT / period, total = 0.0f, wk[LINE_FIT_KEEP];
+-    int k = kmin < 1 ? 1 : kmin, l = xombe__harmonic_of(k, period), next = l;
++    const float *wt = e->wtab;
++    float per_harm = xombe__div(XOMBE_FFT, period), total = 0.0f, wk[LINE_FIT_KEEP + 1];
++    int k = kmin < 1 ? 1 : kmin, l = xombe__harmonic_of(k, period);
+     memset(band_resid, 0, 8 * sizeof(float));
+     memset(band_energy, 0, 8 * sizeof(float));
+     while (k <= kmax) {
+-        int k0 = k, n = 0, band;
+-        float sw_re = 0.0f, sw_im = 0.0f, ww = 0.0f, ee = 0.0f, resid = 0.0f, A_re = 0.0f, A_im = 0.0f;
+-        do {
+-            float w = window_value(e, (float)k - (float)l * per_harm);
+-            sw_re += S[k].re * w;
+-            sw_im += S[k].im * w;
+-            ww += w * w;
+-            ee += S[k].re * S[k].re + S[k].im * S[k].im;
+-            if (n < LINE_FIT_KEEP)
+-                wk[n] = w;
+-            n++;
+-            k++;
+-        } while (k <= kmax && (next = xombe__harmonic_of(k, period)) == l);
++        int k0 = k, k1, n, j, band;
++        float c, sw_re0 = 0.0f, sw_im0 = 0.0f, ww0 = 0.0f, ee0 = 0.0f, sw_re1 = 0.0f, sw_im1 = 0.0f, ww1 = 0.0f,
++                 ee1 = 0.0f, sw_re, sw_im, ww, ee, r0 = 0.0f, r1 = 0.0f, resid, A_re = 0.0f, A_im = 0.0f;
++        /* k1: one past the last bin of harmonic l (or kmax + 1) */
++        k1 = (int)((float)l * per_harm + 0.5f * per_harm) + 1;
++        if (k1 <= k0)
++            k1 = k0 + 1;
++        while (k1 > k0 + 1 && xombe__harmonic_of(k1 - 1, period) != l)
++            k1--;
++        while (k1 <= kmax && xombe__harmonic_of(k1, period) == l)
++            k1++;
++        if (k1 > kmax + 1)
++            k1 = kmax + 1;
++        k = k1;
+         if (l == 0) {
+-            l = next;
++            l = k <= kmax ? xombe__harmonic_of(k, period) : l;
+             continue;
+         }
+-        /* residual summed term by term, ee - |sw|^2/ww cancels on a strongly harmonic band (relative error 1e-3
+-           against 1e-4 in float) */
+-        if (ww > 0.0f) {
+-            A_re = sw_re / ww;
+-            A_im = sw_im / ww;
+-        }
+-        for (n = 0; k0 < k; k0++, n++) {
+-            float w = n < LINE_FIT_KEEP ? wk[n] : window_value(e, (float)k0 - (float)l * per_harm),
+-                  dr = S[k0].re - A_re * w, di = S[k0].im - A_im * w;
+-            resid += dr * dr + di * di;
++        n = k1 - k0;
++        c = (float)l * per_harm;
++        if (n > LINE_FIT_KEEP) {
++            /* not reached for the encoder's periods (per_harm < 64): the plain loop */
++            float sr = 0.0f, si = 0.0f;
++            for (j = k0; j < k1; j++) {
++                float w = window_value(e, (float)j - c);
++                sw_re0 += S[j].re * w;
++                sw_im0 += S[j].im * w;
++                ww0 += w * w;
++                ee0 += S[j].re * S[j].re + S[j].im * S[j].im;
++            }
++            if (ww0 > 0.0f) {
++                float r = xombe__rcp(ww0);
++                A_re = sw_re0 * r;
++                A_im = sw_im0 * r;
++            }
++            for (j = k0; j < k1; j++) {
++                float w = window_value(e, (float)j - c), dr = S[j].re - A_re * w, di = S[j].im - A_im * w;
++                sr += dr * dr;
++                si += di * di;
++            }
++            resid = sr + si;
++            ee = ee0;
++        } else {
++            const xombe_cpx *Sk = S + k0;
++            for (j = 0; j < n; j++) {               /* window values: independent per bin */
++                float x = fabsf((float)(k0 + j) - c) * XOMBE_WTAB_OVERSAMPLE, f;
++                int i = (int)x;
++                f = x - (float)i;
++                if (i >= XOMBE_WTAB_LEN - 1) {
++                    i = XOMBE_WTAB_LEN - 2;
++                    f = 1.0f;
++                }
++                wk[j] = (1.0f - f) * wt[i] + f * wt[i + 1];
++            }
++            wk[n] = 0.0f;
++            for (j = 0; j + 1 < n; j += 2) {
++                float w0 = wk[j], w1 = wk[j + 1];
++                sw_re0 += Sk[j].re * w0;
++                sw_im0 += Sk[j].im * w0;
++                ww0 += w0 * w0;
++                ee0 += Sk[j].re * Sk[j].re + Sk[j].im * Sk[j].im;
++                sw_re1 += Sk[j + 1].re * w1;
++                sw_im1 += Sk[j + 1].im * w1;
++                ww1 += w1 * w1;
++                ee1 += Sk[j + 1].re * Sk[j + 1].re + Sk[j + 1].im * Sk[j + 1].im;
++            }
++            if (j < n) {
++                float w0 = wk[j];
++                sw_re0 += Sk[j].re * w0;
++                sw_im0 += Sk[j].im * w0;
++                ww0 += w0 * w0;
++                ee0 += Sk[j].re * Sk[j].re + Sk[j].im * Sk[j].im;
++            }
++            sw_re = sw_re0 + sw_re1;
++            sw_im = sw_im0 + sw_im1;
++            ww = ww0 + ww1;
++            ee = ee0 + ee1;
++            if (ww > 0.0f) {
++                float r = xombe__rcp(ww);
++                A_re = sw_re * r;
++                A_im = sw_im * r;
++            }
++            /* residual summed term by term, ee - |sw|^2/ww cancels on a strongly harmonic band */
++            for (j = 0; j + 1 < n; j += 2) {
++                float dr0 = Sk[j].re - A_re * wk[j], di0 = Sk[j].im - A_im * wk[j];
++                float dr1 = Sk[j + 1].re - A_re * wk[j + 1], di1 = Sk[j + 1].im - A_im * wk[j + 1];
++                r0 += dr0 * dr0 + di0 * di0;
++                r1 += dr1 * dr1 + di1 * di1;
++            }
++            if (j < n) {
++                float dr0 = Sk[j].re - A_re * wk[j], di0 = Sk[j].im - A_im * wk[j];
++                r0 += dr0 * dr0 + di0 * di0;
++            }
++            resid = r0 + r1;
+         }
+         band = xombe__band_of(l, period);
+         band_resid[band] += resid;
+         band_energy[band] += ee;
+         total += resid;
+-        l = next;
++        l = k <= kmax ? xombe__harmonic_of(k, period) : l;
+     }
+     return total;
+ }
+--- a/src/enc/kern_state.h
++++ b/src/enc/kern_state.h
+@@ -27,7 +27,7 @@
+ #define XOMBE_KERN_STATE xombe_kern_q15 kq;
+ #else
+ typedef struct xombe_spec {
+-    xombe_cpx b[XOMBE_SPEC_BINS];
++    xombe_cpx b[XOMBE_SPEC_BINS] __attribute__((aligned(8))); /* 8-byte aligned for xombe__rfft_scratch */
+ } xombe_spec;
+ #define XOMBE_KERN_STATE
+ #endif
+--- a/src/enc/kernels.h
++++ b/src/enc/kernels.h
+@@ -9,6 +9,9 @@
+ /* analysis spectrum S (xombe_spec, layout per backend in kern_state.h): XOMBE_SPEC_BINS bins of the
+    XOMBE_FFT-point transform of centre[-h..h] under window w of n = 2h + 1 points, centred on sample 0 */
+ void xombe__kern_spectrum(const float *centre, const float *w, int n, xombe_spec *S);
++/* xombe__kern_spectrum in three steps (0xD74): part 0 windows into buf (XOMBE_FFT floats, 8-byte aligned, kept
++   until part 2), parts 1 and 2 transform it into S; the same result */
++void xombe__kern_spectrum_part(const float *centre, const float *w, int n, xombe_spec *S, int part, float *buf);
+ /* P[k] = |S[k]|^2 / (XOMBE_FFT * sum_w2), XOMBE_SPEC_BINS float bins */
+ void xombe__kern_bin_power(const xombe_spec *S, float sum_w2, float *P);
+ 
+@@ -18,6 +21,9 @@
+ 
+ /* autocorrelation of the low-passed, windowed signal around centre into slot's pacf, energy into pe0[slot] */
+ void xombe__kern_pitch_acf(xombe_enc *e, const float *centre, int slot);
++/* the same in parts (float kernels only): u and pe0[slot] first, then the lags t0..t1-1 */
++void xombe__kern_pitch_acf_u(xombe_enc *e, const float *centre, int slot, float u[XOMBE_PITCH_WIN]);
++void xombe__kern_pitch_acf_lags(xombe_enc *e, const float u[XOMBE_PITCH_WIN], int slot, int t0, int t1);
+ /* P on the quarter-sample grid, slot not silent */
+ float xombe__kern_error_at(const xombe_enc *e, int slot, float P);
+ 
+@@ -38,6 +44,13 @@
+ void xombe__voicing_prepare(xombe_enc *e, const xombe_spec *S, xombe_lf_spec *sp);
+ void xombe__voicing_metric_sp(xombe_enc *e, const xombe_lf_spec *sp, float fhat, float m[8], float w[8]);
+ void xombe__voicing_soft_sp(xombe_enc *e, const xombe_lf_spec *sp, float fhat, float scale, float a[8], float w[8]);
++/* 0xD74: xombe__voicing_metric_sp and _soft_sp in parts (enc/stepped.c) */
++#define XOMBE_VOICING_FITS 9
++void xombe__voicing_metric_begin(float m[8]);
++void xombe__voicing_metric_part(xombe_enc *e, const xombe_lf_spec *sp, float fhat, int s0, int s1, float m[8],
++                                float be0[8]);
++void xombe__voicing_metric_end(const xombe_enc *e, const float be0[8], float w[8]);
++void xombe__voicing_soft_map(const float m[8], float scale, float a[8]);
+ 
+ /* nearest harmonic of bin k, midway goes up. computed from period, not 1/period, so 1/8-sample grid periods
+    are exact and midway bins assign the same in any precision */
+@@ -48,7 +61,7 @@
+ 
+ static inline int xombe__band_of(int l, float period)
+ {
+-    int band = (int)floorf((float)l * XOMBE_BANDS_PER_UNIT / period);
++    int band = (int)floorf(xombe__div((float)l * XOMBE_BANDS_PER_UNIT, period));   /* 0xD74: no helper call */
+     return band > 7 ? 7 : band;
+ }
+ 
+--- a/src/enc/ns.c
++++ b/src/enc/ns.c
+@@ -71,7 +71,7 @@
+ {
+     int k;
+     for (k = 0; k < XOMBE_NS_BINS; k++) {
+-        float fc = ((float)k + 0.5f) / NS_BINS_PER_UNIT;
++        float fc = xombe__div((float)k + 0.5f, NS_BINS_PER_UNIT);   /* 0xD74: no helper call in the loop */
+         int j = (int)(fc * XOMBE_BANDS_PER_UNIT);
+         vbin[k] = (uint8_t)(ambe2_rule ? xombe__voiced_at(vb, fc) : vb[j > 7 ? 7 : j]);
+     }
+@@ -83,11 +83,11 @@
+     float g[XOMBE_NS_BINS], gf[XOMBE_NS_BINS], mu;
+     int k;
+     for (k = 0; k < XOMBE_NS_BINS; k++) {
+-        float fc = ((float)k + 0.5f) / NS_BINS_PER_UNIT;
++        float fc = xombe__div((float)k + 0.5f, NS_BINS_PER_UNIT);
+         float xp = vbin[k] ? Xm[k] : Xm[k] * (1.0f + xombe__ns_shape(fc)) * 0.5f;
+         float gk = 0.0f;
+         if (xp > e->ns_noise[k]) {
+-            gk = NS_GAIN_SLOPE * (1.0f - e->ns_noise[k] / xp);
++            gk = NS_GAIN_SLOPE * (1.0f - xombe__div(e->ns_noise[k], xp));
+             if (gk > 1.0f)
+                 gk = 1.0f;
+         }
+@@ -103,7 +103,7 @@
+     if (mu > 1.0f)
+         mu = 1.0f;
+     for (k = 0; k < XOMBE_NS_BINS; k++) {
+-        float fc = ((float)k + 0.5f) / NS_BINS_PER_UNIT;
++        float fc = xombe__div((float)k + 0.5f, NS_BINS_PER_UNIT);
+         float gs = m->have_prev ? 0.5f * (gf[k] + m->prev_gain[k]) : gf[k];
+         float fk = vbin[k] ? e->ns_floor : e->ns_floor * xombe__ns_shape(fc);
+         float mx = gs > fk ? gs : fk;
+--- a/src/enc/pitch.c
++++ b/src/enc/pitch.c
+@@ -54,10 +54,17 @@
+ 
+ void xombe__pitch_errors(xombe_enc *e, const float *centre, int slot)
+ {
++    xombe__kern_pitch_acf(e, centre, slot);
++    xombe__pitch_errors_part(e, slot, 0, XOMBE_PITCH_GRID);
++}
++
++/* the error grid of xombe__pitch_errors in parts, after the slot's autocorrelation: grid points i0..i1-1 */
++void xombe__pitch_errors_part(xombe_enc *e, int slot, int i0, int i1)
++{
+     int i;
+-    xombe__kern_pitch_acf(e, centre, slot);
+-    e->psilent[slot] = e->pe0[slot] < DIGITAL_SILENCE_E0;
+-    for (i = 0; i < XOMBE_PITCH_GRID; i++)
++    if (i0 == 0)
++        e->psilent[slot] = e->pe0[slot] < DIGITAL_SILENCE_E0;
++    for (i = i0; i < i1; i++)
+         e->perr[slot][i] = error_at(e, slot, grid_period(i));
+ }
+ 
+@@ -88,6 +95,7 @@
+ static void sliding_argmin(const float *v, const unsigned char *lo, const unsigned char *hi, unsigned char *out)
+ {
+     unsigned char dq[XOMBE_PITCH_GRID];
++    float dqv[XOMBE_PITCH_GRID];        /* 0xD74: v[dq[k]] kept beside the index (no dependent load per compare) */
+     int i, head = 0, tail = 0, next = 0;
+     for (i = 0; i < XOMBE_PITCH_GRID; i++) {
+         if (lo[i] > hi[i]) {
+@@ -97,8 +105,10 @@
+         if (next < lo[i])
+             next = lo[i];
+         for (; next <= hi[i]; next++) {
+-            while (tail > head && v[dq[tail - 1]] > v[next])
++            float x = v[next];
++            while (tail > head && dqv[tail - 1] > x)
+                 tail--;
++            dqv[tail] = x;
+             dq[tail++] = (unsigned char)next;
+         }
+         while (dq[head] < lo[i])
+@@ -111,25 +121,31 @@
+ {
+     const float *E0 = e->perr[cur], *E1 = e->perr[next1], *E2 = e->perr[next2];
+     float min2[XOMBE_PITCH_GRID], ce_f[XOMBE_PITCH_GRID], ce_b, period;
+-    unsigned char rlo[XOMBE_PITCH_GRID], rhi[XOMBE_PITCH_GRID], am[XOMBE_PITCH_GRID];
++    /* 0xD74: the grid ranges are constants (two divisions per point); built once */
++    static unsigned char rlo[XOMBE_PITCH_GRID], rhi[XOMBE_PITCH_GRID];
++    static int ranges_ready;
++    unsigned char am[XOMBE_PITCH_GRID];
+     int i, lo, hi, pb, pf, n;
+     if (e->psilent[cur])
+         return e->p_prev;
+-    grid_range(grid_index(e->p_prev), &lo, &hi);
+-    pb = lo <= hi ? argmin_range(E0, lo, hi) : 0;
++    OD_PF(18, grid_range(grid_index(e->p_prev), &lo, &hi);
++              pb = lo <= hi ? argmin_range(E0, lo, hi) : 0);
+     ce_b = E0[pb] + e->e_prev1 + e->e_prev2;
+-    for (i = 0; i < XOMBE_PITCH_GRID; i++) {
+-        grid_range(i, &lo, &hi);
+-        rlo[i] = (unsigned char)lo;
+-        rhi[i] = (unsigned char)hi;
+-    }
+-    sliding_argmin(E2, rlo, rhi, am);
+-    for (i = 0; i < XOMBE_PITCH_GRID; i++)
+-        min2[i] = E2[am[i]];
+-    sliding_argmin(E1, rlo, rhi, am);
+-    for (i = 0; i < XOMBE_PITCH_GRID; i++)
+-        ce_f[i] = E0[i] + E1[am[i]] + min2[am[i]];
+-    pf = argmin_range(ce_f, 0, XOMBE_PITCH_GRID - 1);
++    if (!ranges_ready) {
++        for (i = 0; i < XOMBE_PITCH_GRID; i++) {
++            grid_range(i, &lo, &hi);
++            rlo[i] = (unsigned char)lo;
++            rhi[i] = (unsigned char)hi;
++        }
++        ranges_ready = 1;
++    }
++    OD_PF(16, sliding_argmin(E2, rlo, rhi, am);
++              for (i = 0; i < XOMBE_PITCH_GRID; i++)
++                  min2[i] = E2[am[i]]);
++    OD_PF(17, sliding_argmin(E1, rlo, rhi, am);
++              for (i = 0; i < XOMBE_PITCH_GRID; i++)
++                  ce_f[i] = E0[i] + E1[am[i]] + min2[am[i]];
++              pf = argmin_range(ce_f, 0, XOMBE_PITCH_GRID - 1));
+     for (n = (GRID_BASE + pf) / GRID_BASE; n >= 2; n--) {
+         /* grid index nearest P/n, halves up: floor((GRID_BASE + pf)/n - GRID_BASE + 1/2) */
+         int idx = floor_div(2 * (GRID_BASE + pf - n * GRID_BASE) + n, 2 * n);
+@@ -137,7 +153,7 @@
+         if (idx < 0)
+             idx = 0;
+         c = ce_f[idx];
+-        ratio = c / (ce_f[pf] > 1e-9f ? ce_f[pf] : 1e-9f);
++        ratio = xombe__div(c, ce_f[pf] > 1e-9f ? ce_f[pf] : 1e-9f);
+         if ((c <= SUBMULT_LOOSE && ratio <= SUBMULT_LOOSE_RATIO) || (c <= SUBMULT_TIGHT && ratio <= SUBMULT_TIGHT_RATIO) ||
+             c <= SUBMULT_ANY) {
+             pf = idx;
+@@ -149,8 +165,8 @@
+     e->e_prev2 = e->e_prev1;
+     e->e_prev1 = E0[i];
+     e->p_prev = period;
+-    if (period > HALVING_PERIOD && error_at(e, cur, 0.5f * period) <= E0[i] + HALVING_MARGIN)
+-        period /= 2.0f;
++    OD_PF(19, if (period > HALVING_PERIOD && error_at(e, cur, 0.5f * period) <= E0[i] + HALVING_MARGIN)
++                  period /= 2.0f);
+     return period;
+ }
+ 
+@@ -166,20 +182,38 @@
+ 
+ float xombe__pitch_refine(xombe_enc *e, const xombe_spec *S, float period)
+ {
+-    float best = 0.0f, band_r[8], band_e[8], best_p = period;
+-    int d, found = 0, kmax = (int)(REFINE_TOP * XOMBE_FFT);
++    xombe_refine st;
++    xombe__pitch_refine_begin(&st, period);
++    xombe__pitch_refine_part(e, S, period, 0, XOMBE_REFINE_FITS, &st);
++    return st.best_p;
++}
++
++/* xombe__pitch_refine in parts: begin, then fits n0..n1-1 of XOMBE_REFINE_FITS, the answer in st->best_p */
++XOMBE_STATIC_ASSERT(XOMBE_REFINE_FITS == 2 * REFINE_STEPS + 1, refine_fit_count);
++
++void xombe__pitch_refine_begin(xombe_refine *st, float period)
++{
++    st->best = 0.0f;
++    st->best_p = period;
++    st->found = 0;
++}
++
++void xombe__pitch_refine_part(xombe_enc *e, const xombe_spec *S, float period, int n0, int n1, xombe_refine *st)
++{
++    float band_r[8], band_e[8];
++    int n, kmax = (int)(REFINE_TOP * XOMBE_FFT);
+     xombe_lf_spec sp;
+     xombe__kern_lf_prepare(e, S, 1, kmax, &sp);
+-    for (d = -REFINE_STEPS; d <= REFINE_STEPS; d++) {
++    for (n = n0; n < n1; n++) {
++        int d = n - REFINE_STEPS;
+         float p = period + (float)d / REFINE_STEPS, r;
+         if (p < REFINE_MIN_PERIOD)
+             continue;
+-        r = xombe__kern_line_fit(e, &sp, p, (int)ceilf(0.5f * XOMBE_FFT / p), kmax, band_r, band_e);
+-        if (!found || r < best) {
+-            found = 1;
+-            best = r;
+-            best_p = p;
+-        }
+-    }
+-    return best_p;
+-}
++        r = xombe__kern_line_fit(e, &sp, p, (int)ceilf(xombe__div(0.5f * XOMBE_FFT, p)), kmax, band_r, band_e);
++        if (!st->found || r < st->best) {
++            st->found = 1;
++            st->best = r;
++            st->best_p = p;
++        }
++    }
++}
+--- a/src/enc/quant.c
++++ b/src/enc/quant.c
+@@ -2,10 +2,55 @@
+ #include "../tables/tables.h"
+ #include "../tables/dsp_tables.h"
+ 
+-void xombe__quantize(const xombe_pred *pi, int silence, int L, const float *target, int b[9])
++/* 0xD74: xombe__quantize in two parts (a host that runs one short step per time slice): _a up to the PRBA 2-4
++   choice (b[2], b[3]), _b the PRBA 5-8 and HOC choices from what _a left; xombe__quantize runs both */
++static float qz_G[9], qz_C[4][7];
++
++/* xombe__nearest_row without a mask (0xD74): one loop per vector length, the distance summed in the same order, so
++   the same row wins; inner loops unrolled so the DSP compiler can pipeline the row loop */
++static int nearest(const float *tab, int rows, int stride, int used, const float *t)
++{
++    float best = 0.0f;
++    int j, bi = 0;
++    if (used == 3 && stride == 3) {
++        float t0 = t[0], t1 = t[1], t2 = t[2];
++        for (j = 0; j < rows; j++) {
++            const float *r = tab + 3 * j;
++            float e0 = r[0] - t0, e1 = r[1] - t1, e2 = r[2] - t2, d = 0.0f;
++            d += e0 * e0;
++            d += e1 * e1;
++            d += e2 * e2;
++            if (j == 0 || d < best) {
++                best = d;
++                bi = j;
++            }
++        }
++        return bi;
++    }
++    if (used == 4 && stride == 4) {
++        float t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3];
++        for (j = 0; j < rows; j++) {
++            const float *r = tab + 4 * j;
++            float e0 = r[0] - t0, e1 = r[1] - t1, e2 = r[2] - t2, e3 = r[3] - t3, d = 0.0f;
++            d += e0 * e0;
++            d += e1 * e1;
++            d += e2 * e2;
++            d += e3 * e3;
++            if (j == 0 || d < best) {
++                best = d;
++                bi = j;
++            }
++        }
++        return bi;
++    }
++    return xombe__nearest_row(tab, rows, stride, used, t, NULL);
++}
++
++void xombe__quantize_a(const xombe_pred *pi, int silence, int L, const float *target, int b[9])
+ {
+     float pt[XOMBE_LMAX + 1];
+-    float r[XOMBE_LMAX + 1], mean_t = 0.0f, mean_p = 0.0f, R[8], G[9], C[4][7];
++    float r[XOMBE_LMAX + 1], mean_t = 0.0f, mean_p = 0.0f, R[8];
++    float *G = qz_G, (*C)[7] = qz_C;
+     int l, k, m, i, pos = 1;
+     xombe__predict(pi, L, pt);
+     for (l = 1; l <= L; l++) {
+@@ -30,7 +75,7 @@
+             if (m <= top)
+                 for (i = 0; i < J; i++)
+                     s += r[pos + i] * kern[(m - 1) * J + i];
+-            C[k][m] = m <= top ? s / (float)J : 0.0f;
++            C[k][m] = m <= top ? xombe__div(s, (float)J) : 0.0f;   /* 0xD74: no helper call */
+         }
+         if (J < 2)
+             C[k][2] = 0.0f;
+@@ -42,13 +87,27 @@
+         float s = 0.0f;
+         for (i = 0; i < 8; i++)
+             s += R[i] * xombe__dct8[m - 1][i];
+-        G[m] = s / 8.0f;
++        G[m] = s * 0.125f;
+     }
+-    b[3] = xombe__nearest_row(&xombe__prba24[0][0], 512, 3, 3, &G[2], NULL);
+-    b[4] = xombe__nearest_row(&xombe__prba58[0][0], 128, 4, 4, &G[5], NULL);
++    b[3] = nearest(&xombe__prba24[0][0], 512, 3, 3, &G[2]);
++}
++
++void xombe__quantize_b(int L, int b[9])
++{
++    const float *G = qz_G;
++    float (*C)[7] = qz_C;
++    int k;
++    b[4] = nearest(&xombe__prba58[0][0], 128, 4, 4, &G[5]);
+     for (k = 0; k < 4; k++) {
+-        int J = xombe__blk[L][k], used = (J < 6 ? J : 6) - 2, rows;
+-        const float *tab = xombe__hoc_table(k, &rows);
+-        b[5 + k] = used > 0 ? xombe__nearest_row(tab, rows, 4, used, &C[k][3], NULL) : 0;
++        /* the tables directly, not xombe__hoc_table(): no helper call in the loop (L1P, tools/l1p_check.py) */
++        int J = xombe__blk[L][k], used = (J < 6 ? J : 6) - 2, rows = xombe__amp_ambe2.n_hoc[k];
++        const float *tab = xombe__amp_ambe2.hoc[k];
++        b[5 + k] = used > 0 ? nearest(tab, rows, 4, used, &C[k][3]) : 0;
+     }
+ }
++
++void xombe__quantize(const xombe_pred *pi, int silence, int L, const float *target, int b[9])
++{
++    xombe__quantize_a(pi, silence, L, target, b);
++    xombe__quantize_b(L, b);
++}
+--- /dev/null
++++ b/src/enc/stepped.c
+@@ -0,0 +1,287 @@
++#include <string.h>
++#include "stepped.h"
++#include "kernels.h"
++#include "../common/voicing.h"
++#include "../tables/tables.h"
++
++/* 0xD74: encoder.c's encode() for the DMR output in steps, see stepped.h. Each step is one piece of the same
++   calls in the same order, so the output is bit-identical (src/test/xe_test.c checks it) */
++
++enum {
++    ES_IDLE,
++    ES_ACF_U,      /* pitch: low-passed window of the newest-but-one frame */
++    ES_ACF_LAGS,   /* its autocorrelation, lags in parts of about XOMBE_ES_ACF_WORK multiply-adds */
++    ES_PERR,       /* the error grid, XOMBE_ES_PERR_PART points per step */
++    ES_PUSHEND,    /* the tracker (xombe__fe_push_end) */
++    ES_AN1S,       /* first half: spectrum */
++    ES_AN1V,       /* power, VAD */
++    ES_AN2S,       /* second half */
++    ES_AN2V,
++    ES_VOICE,      /* class; voice frames: the pitch-adaptive window */
++    ES_WTAB,       /* its transform table, XOMBE_ES_WTAB_PART entries per step */
++    ES_SPEC1,      /* first half's spectrum under it */
++    ES_SPEC2,      /* second half's */
++    ES_REFINE,     /* pitch refinement, XOMBE_ES_REFINE_PART line fits per step */
++    ES_VM1,        /* first half's voicing metric, XOMBE_ES_VM_PART line fits per step */
++    ES_VM2,        /* second half's */
++    ES_VEND,       /* b1 */
++    ES_BG,         /* background tracking */
++    ES_TARGET,     /* amplitude targets */
++    ES_QUANT,      /* quantizer: gain and PRBA 2-4 */
++    ES_EMIT,       /* PRBA 5-8, HOC, bits */
++    ES_MODEL       /* model_on: the model */
++};
++
++static const uint8_t es_silence[7] = XOMBE_SILENCE_FRAME;
++static const int16_t es_zeros[XOMBE_FRAME];
++
++void xombe__es_init(xombe_es *s, xombe_enc *e)
++{
++    memset(s, 0, sizeof(*s));
++    s->e = e;
++    s->st = ES_IDLE;
++}
++
++int xombe__es_busy(const xombe_es *s)
++{
++    return s->st != ES_IDLE;
++}
++
++int xombe__es_part(const xombe_es *s)
++{
++    switch (s->st) {
++    case ES_PUSHEND:
++        return s->k >= XOMBE_ENC_DELAY;
++    case ES_AN1S: case ES_AN2S: case ES_AN1V: case ES_AN2V: case ES_SPEC1: case ES_SPEC2: case ES_BG:
++        return s->sub & 3;
++    default:
++        return 0;
++    }
++}
++
++void xombe__es_start(xombe_es *s, const int16_t pcm[XOMBE_FRAME])
++{
++    xombe_enc *e = s->e;
++    memmove(e->tone_req[1], e->tone_req[0], sizeof(e->tone_req) - sizeof(e->tone_req[0]));
++    e->tone_req[0][0] = 0;
++    e->tone_req[0][1] = 0;
++    OD_PF(14, s->k = xombe__fe_push_input(e, pcm ? pcm : es_zeros));
++    s->st = s->k >= 1 ? ES_ACF_U : ES_PUSHEND;
++    s->sub = 0;
++    s->steps = 0;
++}
++
++int xombe__es_step(xombe_es *s, uint8_t bits[7])
++{
++    xombe_enc *e = s->e;
++    xombe_fe_frame *a = &s->a;
++    s->steps++;
++    switch (s->st) {
++    case ES_ACF_U:
++        OD_PF(0, xombe__kern_pitch_acf_u(e, xombe__fe_pitch_centre(e), e->pitch_slot, s->u));
++        s->st = ES_ACF_LAGS;
++        s->sub = 0;
++        return 0;
++    case ES_ACF_LAGS: {
++        int t0 = s->sub, t1 = t0, work = 0;
++        while (t1 < XOMBE_PITCH_WIN && work < XOMBE_ES_ACF_WORK)
++            work += XOMBE_PITCH_WIN - t1++;
++        xombe__kern_pitch_acf_lags(e, s->u, e->pitch_slot, t0, t1);
++        s->sub = t1;
++        if (t1 == XOMBE_PITCH_WIN) {
++            s->st = ES_PERR;
++            s->sub = 0;
++        }
++        return 0;
++    }
++    case ES_PERR: {
++        int g1 = s->sub + XOMBE_ES_PERR_PART;
++        if (g1 > XOMBE_PITCH_GRID)
++            g1 = XOMBE_PITCH_GRID;
++        OD_PF(1, xombe__pitch_errors_part(e, e->pitch_slot, s->sub, g1));
++        s->sub = g1;
++        if (g1 == XOMBE_PITCH_GRID)
++            s->st = ES_PUSHEND;
++        return 0;
++    }
++    case ES_PUSHEND:
++        OD_PF(2, s->ready = xombe__fe_push_end(e, s->k));
++        s->sub = 0;
++        if (!s->ready) {
++            memcpy(bits, es_silence, 7);
++            s->st = ES_IDLE;
++            return 2;
++        }
++        s->st = ES_AN1S;
++        return 0;
++    case ES_AN1S:
++    case ES_AN2S: {
++        /* the spectrum in three steps (window, transform, its real-input post-pass) */
++        int h2 = s->st == ES_AN2S;
++        xombe__fe_analyze_spec_part(e, a, h2 ? 2 : 1, s->sub, s->sbuf);
++        if (++s->sub == 3) {
++            s->sub = 0;
++            s->st = h2 ? ES_AN2V : ES_AN1V;
++        }
++        return 0;
++    }
++    case ES_AN1V:
++    case ES_AN2V: {
++        /* the bin powers, then the VAD */
++        int h2 = s->st == ES_AN2V;
++        if (s->sub == 0) {
++            xombe__fe_analyze_power(e, a, h2 ? 2 : 1);
++            s->sub = 1;
++            return 0;
++        }
++        if (s->sub == 1) {
++            xombe__fe_analyze_vad_a(e, a, h2 ? 2 : 1);
++            s->sub = 2;
++            return 0;
++        }
++        s->sub = 0;
++        if (!h2) {
++            xombe__fe_analyze_half1_decide_b(e, a);
++            s->st = ES_AN2S;
++            return 0;
++        }
++        xombe__fe_analyze_half2_decide_b(e, a);
++        s->st = ES_VOICE;
++        return 0;
++    }
++    case ES_VOICE:
++        if (!xombe__a2_voicing_begin(e, a, &s->f)) {
++            s->st = ES_VEND;
++            return 0;
++        }
++        /* choose_pitch_and_voicing: xombe__fe_voice first (a->have_voice is 0 after the analysis) */
++        if (xombe__fe_voice_begin(e, a)) {
++            s->st = ES_WTAB;
++            s->sub = 0;
++            return 0;
++        }
++        s->st = ES_SPEC1;
++        s->sub = 0;
++        return 0;
++    case ES_WTAB: {
++        int q1 = s->sub + XOMBE_ES_WTAB_PART;
++        if (q1 > XOMBE_WTAB_LEN)
++            q1 = XOMBE_WTAB_LEN;
++        OD_PF(15, xombe__enc_set_window_part(e, s->sub, q1));
++        s->sub = q1;
++        if (q1 == XOMBE_WTAB_LEN) {
++            s->st = ES_SPEC1;
++            s->sub = 0;
++        }
++        return 0;
++    }
++    case ES_SPEC1:
++    case ES_SPEC2: {
++        /* xombe__fe_voice_spectrum in three steps (none when the window is the base window: nothing to do) */
++        int h2 = s->st == ES_SPEC2;
++        OD_PF(7, xombe__fe_voice_spectrum_part(e, a, h2 ? 2 : 1, s->sub, s->sbuf));
++        if (++s->sub < 3 && a->nw != XOMBE_BASE_WINDOW)
++            return 0;
++        s->sub = 0;
++        if (!h2) {
++            s->st = ES_SPEC2;
++            return 0;
++        }
++        xombe__pitch_refine_begin(&s->rf, a->period);
++        s->st = ES_REFINE;
++        return 0;
++    }
++    case ES_REFINE: {
++        int n1 = s->sub + XOMBE_ES_REFINE_PART;
++        if (n1 > XOMBE_REFINE_FITS)
++            n1 = XOMBE_REFINE_FITS;
++        OD_PF(8, xombe__pitch_refine_part(e, &a->S2, a->period, s->sub, n1, &s->rf));
++        s->sub = n1;
++        if (n1 < XOMBE_REFINE_FITS)
++            return 0;
++        xombe__fe_voice_end(e, a, s->rf.best_p);
++        xombe__a2_pitch(e, a, &s->f, &s->f0, &s->fh1);
++        xombe__voicing_prepare(e, &a->S1, &s->sp);
++        xombe__voicing_metric_begin(s->m);
++        s->st = ES_VM1;
++        s->sub = 0;
++        return 0;
++    }
++    case ES_VM1:
++    case ES_VM2: {
++        int vm2 = s->st == ES_VM2, s1 = s->sub + XOMBE_ES_VM_PART;
++        if (s1 > XOMBE_VOICING_FITS)
++            s1 = XOMBE_VOICING_FITS;
++        OD_PF(10, xombe__voicing_metric_part(e, &s->sp, vm2 ? s->f0 : s->fh1, s->sub, s1, s->m, s->be0));
++        s->sub = s1;
++        if (s1 < XOMBE_VOICING_FITS)
++            return 0;
++        xombe__voicing_metric_end(e, s->be0, vm2 ? s->w2 : s->w1);
++        xombe__voicing_soft_map(s->m, e->voicing_scale, vm2 ? s->f.soft2 : s->f.soft1);
++        if (vm2) {
++            xombe__a2_choose_b1(a, &s->f, e->pi.v2, s->w1, s->w2);
++            s->st = ES_VEND;
++            return 0;
++        }
++        s->sp = *xombe__fe_s2_prepared(e, a);
++        xombe__voicing_metric_begin(s->m);
++        s->st = ES_VM2;
++        s->sub = 0;
++        return 0;
++    }
++    case ES_VEND:
++        OD_PF(11, xombe__a2_voicing_end(e, &s->f, &s->ns));
++        s->st = ES_BG;
++        s->sub = 0;
++        return 0;
++    case ES_BG: {
++        xombe_be_ns *be[XOMBE_BE_COUNT];
++        int i;
++        for (i = 0; i < XOMBE_BE_COUNT; i++)
++            be[i] = NULL;
++        be[XOMBE_BE_AMBE2] = &s->ns;
++        OD_PF(12, xombe__fe_background_part(e, a, be, s->sub));
++        if (++s->sub < 3)
++            return 0;
++        s->sub = 0;
++        s->st = ES_TARGET;
++        return 0;
++    }
++    case ES_TARGET:
++        OD_PF(13, xombe__a2_emit_targets(e, a, &s->f, &s->ns, s->target));
++        s->st = ES_QUANT;
++        return 0;
++    case ES_QUANT:
++        OD_PF(9, xombe__a2_emit_quant(e, &s->f, s->target, s->qb));
++        s->st = ES_EMIT;
++        return 0;
++    case ES_EMIT:
++        OD_PF(6, xombe__a2_emit_bits(e, a, &s->f, s->qb, bits));
++        if (s->model_on) {
++            s->st = ES_MODEL;
++            return 0;
++        }
++        s->st = ES_IDLE;
++        return 1;
++    case ES_MODEL: {
++        /* emit_voice's targets on the frame's own pitch grid, without the AMBE+2 decoder's tilt pre-compensation */
++        xombe_es_model *m = &s->model;
++        m->voice = s->f.cls == XOMBE_CLASS_VOICE;
++        if (m->voice) {
++            float Pw[XOMBE_SPEC_BINS];
++            int b0 = s->f.b[0];
++            m->f0 = xombe__w0[b0];
++            m->L = xombe__lt[b0];
++            xombe__kern_bin_power(&a->S2, a->win_sum2, Pw);
++            xombe__enc_integrate(Pw, m->L, m->f0, m->a);
++            if (e->cfg.ns)
++                xombe__ns_apply_voice(s->ns.G2, m->a, m->L, m->f0, s->f.v2);
++            xombe__harmonic_voicing(s->f.v2, m->f0, m->L, m->vl);
++        }
++        s->st = ES_IDLE;
++        return 3;
++    }
++    default:
++        return 2;
++    }
++}
+--- /dev/null
++++ b/src/enc/stepped.h
+@@ -0,0 +1,71 @@
++#ifndef XOMBE_STEPPED_H
++#define XOMBE_STEPPED_H
++
++/* 0xD74: the DMR (AMBE+2) encoder in short resumable steps, for a DSP that may spend only a slice of each 0.5 ms
++   block on it. xombe__es_start takes the next 160 input samples, then xombe__es_step runs one step per call until
++   it returns nonzero; the frame bits then equal xombe_enc_frame_bits' for the same input and configuration (DMR
++   output, no forced tones). The encoder state comes from xombe__enc_init_dmr_open (open-loop quantizer). */
++
++#include "frontend.h"
++
++/* work per step: autocorrelation multiply-adds, pitch error grid points, window table entries, line fits */
++#ifndef XOMBE_ES_ACF_WORK
++#define XOMBE_ES_ACF_WORK 12000
++#endif
++#ifndef XOMBE_ES_PERR_PART
++#define XOMBE_ES_PERR_PART 103
++#endif
++#ifndef XOMBE_ES_WTAB_PART
++#define XOMBE_ES_WTAB_PART 32
++#endif
++#ifndef XOMBE_ES_REFINE_PART
++#define XOMBE_ES_REFINE_PART 1
++#endif
++#ifndef XOMBE_ES_VM_PART
++#define XOMBE_ES_VM_PART 1
++#endif
++
++/* model output (0xD74, P25): the frame's MBE model for another quantizer (IMBE). a[] are log2 amplitudes before
++   AMBE+2's high-frequency pre-compensation, after noise suppression; vl[] per-harmonic voicing (AMBE+2's band
++   rule). The AMBE+2 bits are still made, so the encoder's state runs as without it */
++typedef struct {
++    int voice;                  /* 0: silence frame (DTX), the rest unset */
++    float f0;                   /* cycles per sample */
++    int L;
++    uint8_t vl[XOMBE_LMAX + 1];
++    float a[XOMBE_LMAX + 1];
++} xombe_es_model;
++
++typedef struct {
++    xombe_enc *e;
++    int model_on;               /* xombe__es_step also builds the model (returns 3) */
++    xombe_es_model model;
++    int st, sub, k, ready;
++    float u[XOMBE_PITCH_WIN];  /* low-passed pitch window of the slot being analysed */
++    xombe_fe_frame a;
++    xombe_a2_frame f;
++    xombe_be_ns ns;
++    xombe_refine rf;
++    float f0, fh1, m[8], be0[8], w1[8], w2[8];
++    xombe_lf_spec sp;
++    float target[XOMBE_LMAX + 1]; /* amplitude targets, ES_TARGET to ES_EMIT */
++    int qb[9];                  /* a silence frame's quantizer indices, ES_QUANT to ES_EMIT */
++    int steps;                 /* steps taken for the current frame */
++    float sbuf[XOMBE_FFT] __attribute__((aligned(8)));  /* a spectrum's windowed input, its part 0 to part 1 */
++} xombe_es;
++
++/* e from xombe__enc_init_dmr_open */
++void xombe__es_init(xombe_es *s, xombe_enc *e);
++/* the next frame's input (NULL: silence); only when not busy */
++void xombe__es_start(xombe_es *s, const int16_t pcm[XOMBE_FRAME]);
++int xombe__es_busy(const xombe_es *s);
++/* 0xD74: which piece of its stage the next step runs, 0..3, for a host that predicts a step's cost: the stages cut
++   into differently sized parts (a spectrum's window, transform, post-pass; power, VAD) give each part its own
++   number; the tracker 1 once it tracks (from the XOMBE_ENC_DELAY-th frame; before that it is almost free) */
++int xombe__es_part(const xombe_es *s);
++/* one step: 0 more to come, 1 bits hold the frame (as xombe_enc_frame_bits returning 1), 2 the encoder is still
++   filling its delay (bits hold the silence frame, as xombe_enc_frame_bits returning 0), 3 (model_on) bits hold the
++   frame and s->model its model */
++int xombe__es_step(xombe_es *s, uint8_t bits[7]);
++
++#endif
+--- a/src/enc/vad.c
++++ b/src/enc/vad.c
+@@ -16,17 +16,31 @@
+ #define VAD_LOW XOMBE_HZ(100.0f)
+ #define VAD_HIGH XOMBE_HZ(4000.0f)
+ 
++/* 0xD74: each band's bins are one run of k (b grows with k), found once with the same test; summing each run in
++   order adds exactly what the per-bin loop added, without its per-bin band index (a loop the DSP can pipeline) */
+ static void band_powers(const float *P, float E[8])
+ {
++    static int k0[8], k1[8], ready;
+     int k, b;
+-    for (b = 0; b < 8; b++)
+-        E[b] = VAD_BAND_OFFSET;
+-    for (k = 0; k < XOMBE_SPEC_BINS; k++) {
+-        float f = (float)k / XOMBE_FFT;
+-        if (f < VAD_LOW || f >= VAD_HIGH)
+-            continue;
+-        b = (int)(f * XOMBE_BANDS_PER_UNIT);
+-        E[b] += P[k];
++    if (!ready) {
++        for (b = 0; b < 8; b++)
++            k0[b] = k1[b] = 0;
++        for (k = 0; k < XOMBE_SPEC_BINS; k++) {
++            float f = (float)k / XOMBE_FFT;
++            if (f < VAD_LOW || f >= VAD_HIGH)
++                continue;
++            b = (int)(f * XOMBE_BANDS_PER_UNIT);
++            if (k1[b] == 0)
++                k0[b] = k;
++            k1[b] = k + 1;
++        }
++        ready = 1;
++    }
++    for (b = 0; b < 8; b++) {
++        float s = VAD_BAND_OFFSET;
++        for (k = k0[b]; k < k1[b]; k++)
++            s += P[k];
++        E[b] = s;
+     }
+ }
+ 
+@@ -35,7 +49,10 @@
+     return (int16_t)floorf(log2f(x) * HIST_LOG_ONE + 0.5f);
+ }
+ 
+-static int64_t hist_lin(int16_t q)
++#ifdef __TI_COMPILER_VERSION__
++#pragma FUNC_ALWAYS_INLINE(hist_lin)   /* 0xD74: called per band; as a call it could meet vad_half_a in L1P */
++#endif
++static inline int64_t hist_lin(int16_t q)
+ {
+     return (int64_t)(exp2f((float)q / HIST_LOG_ONE) * HIST_LIN_ONE + 0.5f);
+ }
+@@ -106,13 +123,20 @@
+ /* flat: window holds digital silence (xombe__vad_flat), which can't lower the noise levels */
+ void xombe__vad_half(xombe_enc *e, const float *P, int flat, int *speech, float *v)
+ {
+-    float E[8], fl;
++    float E[8];
++    xombe__vad_half_a(e, P, flat, speech, v, E);
++    xombe__vad_half_b(e, E, speech, v);
++}
++
++void xombe__vad_half_a(xombe_enc *e, const float *P, int flat, int *speech, float *v, float E[8])
++{
++    float fl;
+     int16_t *row;
+-    int b, i, redo = 0;
++    int b;
+     band_powers(P, E);
+     if (!e->vad_ready) {
+-        memcpy(e->vad_nl, E, sizeof(E));
+-        memcpy(e->vad_smooth, E, sizeof(E));
++        memcpy(e->vad_nl, E, 8 * sizeof(float));
++        memcpy(e->vad_smooth, E, 8 * sizeof(float));
+         e->vad_ready = 1;
+     } else {
+         for (b = 0; b < 8; b++)
+@@ -152,19 +176,31 @@
+     e->vad_hist_pos = (e->vad_hist_pos + 1) % XOMBE_VAD_HIST;
+     if (e->vad_hist_n < XOMBE_VAD_HIST)
+         e->vad_hist_n++;
++}
++
++void xombe__vad_half_b(xombe_enc *e, const float E[8], int *speech, float *v)
++{
++    float fl;
++    int b, i, redo = 0;
+     if (e->vad_hist_n == XOMBE_VAD_HIST) {
+-        int steady = 1;
+-        for (b = 0; b < 8 && steady; b++) {
+-            int lo = INT16_MAX, hi = INT16_MIN;
+-            for (i = 0; i < XOMBE_VAD_HIST; i++) {
+-                int x = e->vad_hist[i][b] > e->vad_hist_fl[i] ? e->vad_hist[i][b] : e->vad_hist_fl[i];
+-                if (x < lo)
+-                    lo = x;
+-                if (x > hi)
+-                    hi = x;
++        /* 0xD74: all bands in one pass over the history rows (the same spreads; no early exit needed) */
++        int steady = 1, lo[8], hi[8];
++        for (b = 0; b < 8; b++) {
++            lo[b] = INT16_MAX;
++            hi[b] = INT16_MIN;
++        }
++        for (i = 0; i < XOMBE_VAD_HIST; i++) {
++            const int16_t *h = e->vad_hist[i];
++            int f = e->vad_hist_fl[i];
++            for (b = 0; b < 8; b++) {
++                int x = h[b] > f ? h[b] : f;
++                lo[b] = x < lo[b] ? x : lo[b];
++                hi[b] = x > hi[b] ? x : hi[b];
+             }
+-            steady = hi - lo <= ABSORB_SPREAD * HIST_LOG_ONE;
+-        }
++        }
++        for (b = 0; b < 8; b++)
++            if (hi[b] - lo[b] > ABSORB_SPREAD * HIST_LOG_ONE)
++                steady = 0;
+         if (steady) {
+             for (b = 0; b < 8; b++) {
+                 float mean = (float)e->vad_hist_sum[b] / (XOMBE_VAD_HIST * HIST_LIN_ONE);
+--- a/src/enc/voicing_metric.c
++++ b/src/enc/voicing_metric.c
+@@ -18,25 +18,56 @@
+ 
+ void xombe__voicing_metric_sp(xombe_enc *e, const xombe_lf_spec *sp, float fhat, float m[8], float w[8])
+ {
+-    float br[8], be[8], be0[8];
+-    int kmax = METRIC_KMAX, j, s;
++    float be0[8];
++    xombe__voicing_metric_begin(m);
++    xombe__voicing_metric_part(e, sp, fhat, 0, XOMBE_VOICING_FITS, m, be0);
++    xombe__voicing_metric_end(e, be0, w);
++}
++
++XOMBE_STATIC_ASSERT(XOMBE_VOICING_FITS == JITTER_STEPS, voicing_fit_count);
++
++/* xombe__voicing_metric_sp in parts (0xD74): begin, the fits s0..s1-1 of XOMBE_VOICING_FITS (the middle one
++   fills be0), then end for the weights */
++void xombe__voicing_metric_begin(float m[8])
++{
++    int j;
+     for (j = 0; j < 8; j++)
+         m[j] = 1e30f;
+-    for (s = 0; s < JITTER_STEPS; s++) {
++}
++
++void xombe__voicing_metric_part(xombe_enc *e, const xombe_lf_spec *sp, float fhat, int s0, int s1, float m[8],
++                                float be0[8])
++{
++    float br[8], be[8];
++    int kmax = METRIC_KMAX, j, s;
++    for (s = s0; s < s1; s++) {
+         float eps = (float)(s - JITTER_STEPS / 2) * JITTER_STEP;
+-        xombe__kern_line_fit(e, sp, 1.0f / (fhat * (1.0f + eps)), 1, kmax, br, be);
++        xombe__kern_line_fit(e, sp, xombe__div(1.0f, fhat * (1.0f + eps)), 1, kmax, br, be);
+         if (s == JITTER_STEPS / 2)
+-            memcpy(be0, be, sizeof(be0));
++            memcpy(be0, be, 8 * sizeof(float));
+         for (j = 0; j < 8; j++) {
+-            float mj = be[j] > 0.0f ? br[j] / be[j] : 1.0f;
++            float mj = be[j] > 0.0f ? xombe__div(br[j], be[j]) : 1.0f;
+             if (mj < m[j])
+                 m[j] = mj;
+         }
+     }
++}
++
++void xombe__voicing_metric_end(const xombe_enc *e, const float be0[8], float w[8])
++{
++    int j;
+     for (j = 0; j < 8; j++) {
+-        float wj = be0[j] / (XOMBE_FFT * e->win_sum2);
++        float wj = xombe__div(be0[j], XOMBE_FFT * e->win_sum2);
+         w[j] = wj > WEIGHT_FLOOR ? wj : WEIGHT_FLOOR;
+     }
++}
++
++/* the soft decisions from a finished metric, as xombe__voicing_soft_sp */
++void xombe__voicing_soft_map(const float m[8], float scale, float a[8])
++{
++    int j;
++    for (j = 0; j < 8; j++)
++        a[j] = xombe__voicing_map(scale * m[j]);
+ }
+ 
+ void xombe__voicing_metric(xombe_enc *e, const xombe_spec *S, float fhat, float m[8], float w[8])
+@@ -55,10 +86,8 @@
+ void xombe__voicing_soft_sp(xombe_enc *e, const xombe_lf_spec *sp, float fhat, float scale, float a[8], float w[8])
+ {
+     float m[8];
+-    int j;
+     xombe__voicing_metric_sp(e, sp, fhat, m, w);
+-    for (j = 0; j < 8; j++)
+-        a[j] = xombe__voicing_map(scale * m[j]);
++    xombe__voicing_soft_map(m, scale, a);
+ }
+ 
+ void xombe__voicing_soft(xombe_enc *e, const xombe_spec *S, float fhat, float scale, float a[8], float w[8])
+--- a/src/internal.h
++++ b/src/internal.h
+@@ -13,6 +13,37 @@
+ /* C99 has no _Static_assert, a negative array size fails the build */
+ #define XOMBE_STATIC_ASSERT(cond, name) typedef char xombe_static_assert_##name[(cond) ? 1 : -1]
+ 
++/* 0xD74: a / b in the encoder's hot kernels without the call to the division helper. On the C674x the same
++   reciprocal estimate and two Newton steps as the build's __c6xabi_divf (src/vocoder/mini_libc.c), so the results
++   are bit-identical; inline, the kernels can no longer share an L1P line with the helper (direct-mapped, 32 KB:
++   a kernel whose address met the helper's modulo 32 KB ran up to 3x slower, 2026-12-22). Elsewhere a plain a / b. */
++#ifdef __TI_COMPILER_VERSION__
++#include <c6x.h>
++static inline float xombe__div(float a, float b)
++{
++    float r = _rcpsp(b);
++    r = r * (2.0f - b * r);
++    r = r * (2.0f - b * r);
++    return a * r;
++}
++/* the reciprocal itself: a * xombe__rcp(b) == xombe__div(a, b), bit for bit */
++static inline float xombe__rcp(float b)
++{
++    float r = _rcpsp(b);
++    r = r * (2.0f - b * r);
++    return r * (2.0f - b * r);
++}
++#else
++static inline float xombe__div(float a, float b)
++{
++    return a / b;
++}
++static inline float xombe__rcp(float b)
++{
++    return 1.0f / b;
++}
++#endif
++
+ /* largest xombe__irfft size, it keeps n/2 points of scratch on the stack */
+ #define XOMBE_IRFFT_MAX 256
+ 
+@@ -20,16 +51,39 @@
+ void xombe__rfft(const float *in, xombe_cpx *out, int n, const xombe_cpx *tw, int tw_n_real);
+ /* in place: io[k] holds samples 2k and 2k + 1 for k < n/2 on entry, bin k for k <= n/2 on return */
+ void xombe__rfft_packed(xombe_cpx *io, int n, const xombe_cpx *tw, int tw_n_real);
++/* xombe__rfft, may overwrite buf (n floats, 8-byte aligned, as out) */
++void xombe__rfft_scratch(float *buf, xombe_cpx *out, int n, const xombe_cpx *tw, int tw_n_real);
++/* xombe__rfft_scratch in two steps (0xD74): part 1, then part 2 (the same result) */
++void xombe__rfft_scratch_part(float *buf, xombe_cpx *out, int n, const xombe_cpx *tw, int tw_n_real, int part);
+ /* n <= XOMBE_IRFFT_MAX */
+ void xombe__irfft(const xombe_cpx *in, float *out, int n, const xombe_cpx *tw, int tw_n_real);
+ 
+ float xombe__sin_ratio(long r, long m);
+ void xombe__hamming(float *w, int n);
++void xombe__hamming_fast(float *w, int n);
+ float xombe__hamming_sum2(int n);
+ float xombe__hamming_dtft(int n, long q, long g);
++/* xombe__hamming_dtft(n, q, g) for q0 <= q < q1 into out[q - q0], g a power of two */
++void xombe__hamming_dtft_row(int n, long g, int q0, int q1, float *out);
+ 
+ void xombe__hpf_init(xombe_hpf *f, float gain);
+-float xombe__hpf_step(xombe_hpf *f, float x);
++/* 0xD74: inline (was dsp/biquad.c): the decoder calls it per sample, and as a call it shared L1P lines with
++   xombe_dec_half_step in some layouts (tools/l1p_check.py) */
++#include "dsp/biquad.h"
++#ifdef __TI_COMPILER_VERSION__
++#pragma FUNC_ALWAYS_INLINE(xombe__hpf_step)
++#endif
++static inline float xombe__hpf_step(xombe_hpf *f, float x)
++{
++    float s = x - f->x1 + (float)HPF_POLE1 * f->s1;
++    float y = s - 2.0f * f->s1 + f->s2 + (float)HPF_A1 * f->y1 - (float)HPF_A2 * f->y2;
++    f->x1 = x;
++    f->s2 = f->s1;
++    f->s1 = s;
++    f->y2 = f->y1;
++    f->y1 = y;
++    return y * f->gain;
++}
+ 
+ uint16_t xombe__lcg_next(uint16_t u);
+ int16_t xombe__lcg_draw(uint16_t *u); /* next value as a signed 16-bit sample */
+@@ -69,6 +123,15 @@
+                          int N, float *out);
+ void xombe__synth_unvoiced(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int N,
+                            float *out);
++/* 0xD74: the two syntheses cut for the stepped decoder (xombe_dec_half_step) */
++void xombe__synth_voiced_wt(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int cur_voiced,
++                            int N, float *out, const float *wt);
++void xombe__synth_voiced_a(xombe_dec *d, const xombe_set *cur, int cur_voiced, int N, float *out);
++void xombe__synth_voiced_b(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int N, float *out,
++                           const float *wt);
++int xombe__synth_unvoiced_a(xombe_dec *d, const xombe_set *cur, int N, float *out, xombe_cpx X[129]);
++void xombe__synth_unvoiced_b(xombe_dec *d, const xombe_set *cur, const float *M, const uint8_t *vh, int N,
++                             float *out, const xombe_cpx X[129]);
+ void xombe__noise_init(xombe_dec *d);
+ int xombe__conceal_decide(xombe_dec_core *d, int bad, int hb);
+ 
+@@ -107,8 +170,13 @@
+ #define XOMBE_CONFIDENT_RUN 4
+ 
+ void xombe__enc_set_tap(xombe_enc *e, xombe_tap_fn fn, void *ctx);
++/* 0xD74: DMR output, open-loop quantizer, state without the D-STAR back end's (enc/encoder.c, enc/stepped.h) */
++xombe_enc *xombe__enc_init_dmr_open(void *mem, const xombe_enc_cfg *cfg);
++size_t xombe__enc_dmr_open_size(void);
+ 
+ void xombe__enc_set_window(xombe_enc *e, int n);
++int xombe__enc_set_window_begin(xombe_enc *e, int n);
++void xombe__enc_set_window_part(xombe_enc *e, int q0, int q1);
+ void xombe__enc_integrate(const float *P, int L, float f0, float *a);
+ void xombe__enc_hf_precomp(float *a, int L, float f0);
+ 
+@@ -116,6 +184,15 @@
+ void xombe__pitch_errors(xombe_enc *e, const float *centre, int slot);
+ float xombe__pitch_track(xombe_enc *e, int cur, int next1, int next2);
+ float xombe__pitch_refine(xombe_enc *e, const xombe_spec *S, float period);
++/* 0xD74: xombe__pitch_errors' grid and xombe__pitch_refine in parts (enc/stepped.c) */
++void xombe__pitch_errors_part(xombe_enc *e, int slot, int i0, int i1);
++#define XOMBE_REFINE_FITS 17
++typedef struct {
++    float best, best_p;
++    int found;
++} xombe_refine;
++void xombe__pitch_refine_begin(xombe_refine *st, float period);
++void xombe__pitch_refine_part(xombe_enc *e, const xombe_spec *S, float period, int n0, int n1, xombe_refine *st);
+ int xombe__pitch_window_len(float period);
+ 
+ /* voicing metric per 500 Hz band (residual over energy of the harmonic line fit, min over +/-2% pitch jitter)
+@@ -128,6 +205,10 @@
+ 
+ int xombe__vad_flat(const int16_t *x, int n);
+ void xombe__vad_half(xombe_enc *e, const float *P, int flat, int *speech, float *v);
++/* xombe__vad_half in two steps (0xD74): the decision and the updates, then the stationarity and release rules
++   (E: the half's band powers, from a to b) */
++void xombe__vad_half_a(xombe_enc *e, const float *P, int flat, int *speech, float *v, float E[8]);
++void xombe__vad_half_b(xombe_enc *e, const float E[8], int *speech, float *v);
+ 
+ void xombe__ns_bins(const float *P, float Xm[XOMBE_NS_BINS]);
+ float xombe__ns_shape(float f);
+@@ -196,6 +277,26 @@
+ int xombe__tone_decide(xombe_enc *e, int detected, int det_id, int det_ad, int *id, int *ad);
+ 
+ void xombe__quantize(const xombe_pred *pi, int silence, int L, const float *target, int b[9]);
+-#endif
+-
+-#endif
++void xombe__quantize_a(const xombe_pred *pi, int silence, int L, const float *target, int b[9]);
++void xombe__quantize_b(int L, int b[9]);
++#endif
++
++/* 0xD74: DSP cycle profile of the encoder's kernels (debug builds, -DXOMBE_OD_PROF; hook.c reports it) */
++#ifdef XOMBE_OD_PROF
++extern unsigned od_pf_sum[20], od_pf_n[20];
++unsigned od_tsc(void);
++#define OD_PF(k, ...)                                                                                              \
++    do {                                                                                                           \
++        unsigned od_t0 = od_tsc();                                                                                 \
++        __VA_ARGS__;                                                                                               \
++        od_pf_sum[k] += od_tsc() - od_t0;                                                                          \
++        od_pf_n[k]++;                                                                                              \
++    } while (0)
++#else
++#define OD_PF(k, ...)                                                                                              \
++    do {                                                                                                           \
++        __VA_ARGS__;                                                                                               \
++    } while (0)
++#endif
++
++#endif

@@ -1,0 +1,104 @@
+# ---- environments / toolchains
+.venv/
+toolchain/
+__pycache__/
+*.pyc
+
+# ---- personal, never commit
+/private/
+
+# ---- OS / editor noise
+.DS_Store
+*.swp
+*~
+
+# ---- vendor material (Kenwood updaters, firmware dumps) — obtain the official
+#      updater and extract with tools/thd74fw.py (see README)
+TH-D74_V1*/
+TH-D74_V1*.zip
+*.exe
+*.chm
+re/v111/
+
+# ---- third-party reference clones (URLs listed in README "References")
+ref/
+thd74/
+
+# ---- build outputs (patched DSP images contain Kenwood code; rebuild with make)
+build/
+/firmware/0xd74.patch
+*.o
+*.elf
+src/test/dmr_test
+src/test/hook_sim
+src/test/voc_compare
+src/test/ambe_file
+src/test/*.log
+
+# ---- recordings (large; include over-the-air audio of third parties)
+captures/
+*.wav
+
+# ---- host test / tool binaries (rebuild with make / cc)
+src/test/ambe_params
+src/test/csbk_wave
+src/test/dmr_tx_test
+src/test/ysf_tx_test
+src/test/ysf_mmdvm_check
+src/test/pocsag_tx_test
+src/test/pager_addr_test
+src/test/trim_test
+src/test/pos_test
+src/test/dapnet_test
+src/test/rubric_sd_test
+src/test/pgst_gen
+src/test/pgst_test
+src/test/xe_test
+src/test/xe_cmp
+src/test/p25_voice_cmp
+src/test/stub/
+src/test/mmdvm_check
+src/test/ysf_test
+src/test/nxdn_tx_test
+src/test/nxdn_mmdvm_check
+src/test/nxdn_file
+src/test/pocsag_file
+src/test/m17_ref_check
+src/test/m17_tx_test
+src/test/c2_ref
+src/test/c2s_test
+src/test/c2s_test_dsp
+src/test/c2host.stamp
+src/test/p25_test
+src/test/imbe_test
+src/test/imbe_enc_test
+src/test/p25_tx_test
+src/test/digi_test
+src/test/hook_sim_asan
+src/test/*.dSYM/
+src/test/c2host/
+src/test/c2dsp/
+# ---- DSP build intermediates (header dependency files, partial-link object dirs)
+src/dsp/*.d
+src/dsp/*.map
+src/dsp/c2/
+src/dsp/xc/
+src/dsp/xo/
+tools/ambe49_dec
+tools/dstar_dec
+tools/xcode_test
+
+# ---- hotspot modem firmware backups and third-party working clones
+backups/
+work/
+
+# ---- user databases for the SD card (tools/dmrdb.py output; personal data, never commit)
+*.DB
+
+# ---- DSP build output (make dsp)
+src/dsp/build/
+src/dsp/build.log
+src/dsp/build.extra
+
+# ---- fetched by src/vocoder/fetch_xombe.py
+/src/vocoder/xombe/

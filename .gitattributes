@@ -1,0 +1,4 @@
+# LF everywhere, also in a Windows checkout: the files are compiled in a Linux container
+* text=auto eol=lf
+# TI's own files, as they came
+/src/vocoder/ti/** -text
