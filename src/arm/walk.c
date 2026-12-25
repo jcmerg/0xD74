@@ -23,7 +23,8 @@
  * (the radio task still thinks it transmits), and its "key-down done" reply in that state rebooted the radio; going
  * around the UI to the radio task hung the UI.
  *
- * Menu 997 "DMR Hotspot" = Simplex turns the walk off (TXCFG mode bit 31): a simplex hotspot never answers.
+ * On a channel without a transmit shift there is no walk (TXCFG mode bit 31, trim.c tx_freq): a simplex hotspot or another
+ * radio never answers one.
  */
 #include <stdint.h>
 

@@ -158,8 +158,8 @@ int main(int argc, char **argv)
         if (mism || errs) bad++;
     }
 
-    /* 2: modulated call (BS syncs so our receiver can lock), received by dmr_rx */
-    {
+    /* 2: modulated call, received by dmr_rx: BS syncs (repeater, duplex hotspot), then MS (simplex hotspot, radio) */
+    for (int bs = 1; bs >= 0; bs--) {
         static dmr_tx_t t;
         static dmr_rx_t rx;
         int16_t blk[24];
@@ -167,7 +167,8 @@ int main(int argc, char **argv)
         long ns = 0, cap = 48000L * 20;
         int nblk;
         all = malloc((size_t)cap * 2);
-        setup(&t, 1);
+        rx_frames = rx_match = rx_errs = 0; rx_lc[1] = rx_lc[2] = 0;
+        setup(&t, bs);
         dmr_tx_start(&t);
         dmr_rx_init(&rx, on_voice, NULL, NULL);
         rx.lc_cb = on_lc;
@@ -180,6 +181,7 @@ int main(int argc, char **argv)
             dmr_rx_process(&rx, blk, 24);
             if (ns + 24 <= cap) { memcpy(all + ns, blk, 48); ns += 24; }
         }
+        printf("%s sync: ", bs ? "BS" : "MS");
         printf("TX: %u bursts, %u voice frames, %u units; RX: voice syncs %u, voice bursts %u, data syncs %u, "
                "frames %ld (%ld match a sent frame, ecc corrections %ld), LC hdr %d term %d\n",
                t.n_bursts, t.n_vframes, t.n_units, rx.n_sync_voice, rx.n_voice_bursts, rx.n_sync_data,
@@ -228,6 +230,65 @@ int main(int argc, char **argv)
         if (wf) { fclose(wf); wav_write(getenv("DMR2_WAV"), wav2, nw); }
     }
 
+    /* 5: the wrong start polarity: learned within the first two seconds of a call with few headers and no idle bursts */
+    {
+        int bs, nh;
+        for (bs = 1; bs >= 0; bs--)
+        for (nh = 0; nh <= 8; nh++) {
+            static dmr_tx_t t;
+            static dmr_rx_t rx;
+            int16_t blk[24];
+            int nblk;
+            rx_frames = 0; rx_lc[1] = rx_lc[2] = 2;
+            setup(&t, bs); t.dup = 1; t.n_wake = 0; t.n_hdr = nh;
+            dmr_tx_start(&t);
+            dmr_rx_init(&rx, on_voice, NULL, NULL);
+            rx.lc_cb = on_lc;
+            for (nblk = 0; nblk < 2000 * 4; nblk++) {
+                dmr_tx_render(&t, blk, 24);
+                for (i = 0; i < 24; i++) blk[i] = (int16_t)-blk[i];
+                rx.allow_decode = 1;
+                dmr_rx_process(&rx, blk, 24);
+            }
+            printf("%s sync, inverted, %d headers: %u flips, %ld voice frames in 4 s\n", bs ? "BS" : "MS", nh, rx.n_pol_flips, rx_frames);
+            if (rx.n_pol_flips != 1 || rx_frames < 85) bad++;
+        }
+    }
+
+    /* 6: BS syncs keyed burst by burst (some simplex hotspots): noise where a repeater has its CACH, so no timeslot */
+    {
+        int lvl;
+        for (lvl = 0; lvl <= 8000; lvl = lvl ? lvl * 2 : 500) {
+            static dmr_tx_t t;
+            static dmr_rx_t rx;
+            int16_t blk[24];
+            int nblk;
+            uint32_t r = 1;
+            rx_frames = 0; rx_lc[1] = rx_lc[2] = 2;
+            setup(&t, 1); t.dup = 1; t.n_wake = 0;
+            dmr_tx_start(&t);
+            dmr_rx_init(&rx, on_voice, NULL, NULL);
+            rx.lc_cb = on_lc;
+            for (nblk = 0; nblk < 2000 * 60; nblk++) {
+                dmr_tx_render(&t, blk, 24);
+                for (i = 0; i < 24; i++) {
+                    static int quiet;
+                    quiet = blk[i] ? 0 : quiet + 1;
+                    if (quiet > 24 && lvl) {
+                        int k, s = 0;
+                        for (k = 0; k < 4; k++) { r = r * 1664525u + 1013904223u; s += (int)(r >> 16) - 32768; }
+                        s = (int)((long)s * lvl / 37837);          /* lvl = the noise's rms */
+                        blk[i] = (int16_t)(s > 32767 ? 32767 : s < -32768 ? -32768 : s);
+                    }
+                }
+                rx.allow_decode = 1;
+                dmr_rx_process(&rx, blk, 24);
+            }
+            printf("BS sync without CACH, noise %d: timeslots read %u, rejected %u, voice frames %ld\n", lvl, rx.n_cach_ok, rx.n_cach_bad, rx_frames);
+            if (rx.n_cach_ok > 2) bad++;
+        }
+    }
+
     /* 3: MS-sync call as bursts for MMDVMHost's decoder (+ optional baseband) */
     if (argc > 2) {
         static dmr_tx_t t;
@@ -261,7 +322,8 @@ int main(int argc, char **argv)
     }
     /* 4: colour code filter: every TX code against wanted = same / other / any, clean and with noise; late entry */
     {
-        int cc, mode, noisy;
+        int cc, mode, noisy, bs;
+        for (bs = 1; bs >= 0; bs--)
         for (noisy = 0; noisy < 2; noisy++)
         for (mode = 0; mode < 4; mode++) {            /* 0 match, 1 mismatch, 2 any, 3 match, joined mid-call */
             long fr_min = 1L << 30, fr_max = 0;
@@ -273,7 +335,7 @@ int main(int argc, char **argv)
                 int nblk;
                 unsigned rnd = 12345u + (unsigned)cc;
                 rx_frames = 0; rx_lc[1] = rx_lc[2] = 2;       /* no prints */
-                setup(&t, 1); t.cc = cc;
+                setup(&t, bs); t.cc = cc;
                 dmr_tx_start(&t);
                 dmr_rx_init(&rx, on_voice, NULL, NULL);
                 rx.lc_cb = on_lc;
@@ -296,7 +358,7 @@ int main(int argc, char **argv)
                 if (rx_lc[1] + rx_lc[2] - 4 < lc_min) lc_min = rx_lc[1] + rx_lc[2] - 4;
                 if (rx_lc[1] + rx_lc[2] - 4 > lc_max) lc_max = rx_lc[1] + rx_lc[2] - 4;
             }
-            printf("CC 0..15, %s, %s: voice frames %ld..%ld, LCs %d..%d, wrong code decoded %d\n", noisy ? "noisy" : "clean",
+            printf("%s CC 0..15, %s, %s: voice frames %ld..%ld, LCs %d..%d, wrong code decoded %d\n", bs ? "BS" : "MS", noisy ? "noisy" : "clean",
                    mode == 0 ? "wanted = sent" : mode == 1 ? "wanted = other" : mode == 2 ? "any" : "wanted = sent, late entry",
                    fr_min, fr_max, lc_min, lc_max, cc_bad);
             if (mode == 1 ? fr_max || lc_max : !fr_min) bad++;

@@ -34,6 +34,7 @@ typedef struct {
     int16_t  search;     /* +/- timing search (samples) */
     int8_t   burst;      /* 0 = A (has sync), 1..5 = B..F (flywheel), -1 = data burst */
     int8_t   used;
+    int8_t   ms;         /* the sync that started it: 0 BS-sourced, 1 MS-sourced */
     uint32_t sf;         /* superframe id */
     int8_t   have_lv;    /* g,b valid */
     float    g, b;       /* symbol scale / offset from the superframe's sync */
@@ -54,6 +55,7 @@ typedef struct {
     float    trk_best;
     uint32_t trk_t;
     int      trk_sign;
+    int      trk_ms;
     /* pending burst decodes */
     dmr_pend_t pend[DMR_MAXPEND];
     /* stats */
@@ -70,7 +72,7 @@ typedef struct {
     /* automatic input polarity: "voice" syncs repeating at 60 ms on one slot are
        really data/idle syncs seen inverted */
     float    pol;                /* +1 / -1 applied to the input */
-    int      inv_score;
+    int      inv_score, inv_run;
     uint32_t pos_ts[2], neg_ts[2];   /* last two same-sign sync times (both slots) */
     int      pos_n, neg_n;
     uint32_t n_pol_flips;

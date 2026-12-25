@@ -61,7 +61,7 @@ def main():
     ap.add_argument('--listen', type=float, help='terminal mode: for N seconds, act as a host polling status and '
                     'record the D-STAR frames the radio sends (your PTT), to --save')
     ap.add_argument('--save', default='mic_frames.bin', help='--listen output: 9-byte AMBE frames, MMDVM order')
-    ap.add_argument('--hot', action='store_true', help='hotspot mode (menu 997 = MMDVM Hotspot, band A in DV): '
+    ap.add_argument('--hot', action='store_true', help='hotspot mode (menu 997 = Hotspot, band A in DV): '
                     '--play transmits the file on band A as a host call, --listen records what band A receives')
     ap.add_argument('--notap', action='store_true', help='--hot debug: band A stock receiver only (HS[61] bit 0)')
     ap.add_argument('--msg', help='--hot --play: 20-character TX message in the slow data')
@@ -121,7 +121,7 @@ def main():
     # loopback: header + 50 frames + EOT (only with terminal mode off: menu 997 Terminal plays host frames instead)
     tv = [e for e in xfer(f'ZR {a.term_addr.upper()},1\r'.encode()) if e[0] == 'cat']
     if tv and tv[0][1].startswith('ZR ') and tv[0][1][3:5] == '01':
-        print('SKIP loopback: terminal mode is on (menu 997 = MMDVM Terminal)')
+        print('SKIP loopback: terminal mode is on (menu 997 = Terminal)')
         print('PASS' if ok else 'FAIL')
         sys.exit(0 if ok else 1)
     hdr = bytes([0, 0, 0]) + b'DIRECT  DIRECT  CQCQCQ  N0CALL  TEST' + b'\x00\x00'

@@ -172,7 +172,7 @@ def settings(img):
         'p25_nac': f'{nac & 0xFFF:03X}' if nac & 0x8000 else 'Auto' + (f' (heard {nac & 0xFFF:03X})' if nac & 0xFFF else ''),
         'pager_ric': ric & 0x1FFFFF,
         'tx_trim': TRIM[trim - 1 if trim else 20],
-        'hotspot': ['DMR Duplex', 'MMDVM Terminal', 'DMR Simplex', 'MMDVM Hotspot'][sel >> 6],
+        'mmdvm': ['Off', 'Terminal', 'Off', 'Hotspot'][sel >> 6],
     }
 
 
@@ -622,8 +622,8 @@ def _rubrics(img):
     if img[0x1792] != 0xD7 or img[0x1793] != x:
         return [0] * 10
     return [v if v <= 95 else 0 for v in r]
-HOTSPOT = ['DMR Duplex', 'DMR Simplex', 'MMDVM Terminal', 'MMDVM Hotspot']
-HS_BITS = [0x00, 0x80, 0x40, 0xC0]
+HOTSPOT = ['Off', 'Terminal', 'Hotspot']
+HS_BITS = [0x00, 0x40, 0xC0]                                     # 0x80 (DMR Simplex up to V2.10) reads as Off
 
 
 def _pair(img, a):
@@ -668,7 +668,7 @@ def menu_value(img, m):
         return {'662': 3 if w & 16 else (1, 0, 2, 1)[w & 3], '663': w >> 2 & 1}[m['id']]
     return {'650': 0 if ric >> 28 & 1 else {1: 1, 2: 3}.get(ric >> 29 & 3, 2), '651': DMRRX_BITS.index(ric & 0x80800000), '652': ric >> 22 & 1, '653': ric >> 21 & 1, '654': (pair(img, 0x1780) or 0) >> 5 & 1, '660': {1: 0, 2: 2}.get(nx >> 28 & 3, 1), '661': 0 if nx >> 30 & 1 else 1, '992': (ric >> 24 & 15) ^ 1, '993': str(ids) if ids and 1 <= ids <= 16777215 else '',
             '994': str(nx & 0xFFFF) if nx & 0xFFFF else '', '995': str(ric & 0x1FFFFF) if ric & 0x1FFFFF else '',
-            '996': (sel & 63 or 21) - 1, '997': HS_BITS.index(sel & 0xC0),
+            '996': (sel & 63 or 21) - 1, '997': HS_BITS.index(sel & 0xC0 if sel & 0x40 else 0),
             '998': f'{nx >> 16 & 0xFFF:03X}' if nx >> 16 & 0x8000 else 'Auto'}[m['id']]
 
 
@@ -813,7 +813,7 @@ def set_menu(img, sid, value):
             if sid == '996':
                 sel = sel & 0xC0 | number(value, what, 0, 40) + 1
             else:
-                sel = sel & 0x3F | HS_BITS[number(value, what, 0, 3)]
+                sel = sel & 0x3F | HS_BITS[number(value, what, 0, 2)]
             out[0x10EC:0x10F0] = struct.pack('<BBh', sel, sel ^ 0xFF, learned)
     return bytes(out)
 

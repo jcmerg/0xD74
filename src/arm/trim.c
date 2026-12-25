@@ -36,17 +36,21 @@
 #define BAND_CLASS(b) (*(volatile uint8_t *)(0xC235D3C8u + (b) * 0x14u + 2u))   /* 0 FM, 3 DV, 2 DR */
 #define LAMP_REQUEST  ((void (*)(uint32_t, uint32_t))0xc003975du)
 #define TX_OFF        ((void (*)(void))0xc00c5899u)
+/* a band's (1 A, 2 B) receive frequency in the radio task's channel state, as the stock TX getter c00c8a28 finds its
+   neighbour, the transmit frequency with the shift applied; the second bank while c00c8dfa says 2 */
+#define RF_BANK       ((uint32_t (*)(uint32_t))0xc00c8dfbu)
+#define RX_HZ(b)      (*(volatile uint32_t *)(0xC2356730u + (b) * 0x24u + (RF_BANK(b) == 2u ? 0x130u : 0xA0u)))
 #endif
 
 /* settings 0x10EC: {u8 sel, u8 ~sel, s16 unused (up to V2.07: Auto's learned Hz)}. sel bits 0..5: 1..41 = -1000 + (n-1)*50 Hz,
-   0 (Auto up to V2.07, or never set) = 0 Hz; menu 997 "Hotspot / Terminal": bits 7..6 = 00 DMR Duplex,
-   10 DMR Simplex, 01 MMDVM Terminal, 11 MMDVM Hotspot (the settings page has no other free bytes) */
+   0 (Auto up to V2.07, or never set) = 0 Hz; menu 997 "MMDVM": bits 7..6 = 00 Off, 01 Terminal,
+   11 Hotspot (the settings page has no other free bytes). 10 = Off too: DMR Simplex up to V2.10, now taken from the
+   channel (tx_freq) */
 #define TRIM_ADDR  0x10ECu
 #define TRIM_NOPT  41
 #define TRIM_ZERO  20                          /* option 0 Hz */
 #define TRIM_STEP  50
 #define SEL_TRIM   0x3Fu
-#define SEL_SIMPLEX 0x80u
 #define SEL_TERM    0x40u
 #define SEL_HS      0xC0u
 typedef struct { uint8_t sel, nsel; int16_t unused; } trim_set_t;
@@ -87,6 +91,12 @@ void mmdvm_tx_off(void);                         /* mmdvm.c: hotspot TX latch */
 void tx_freq(uint32_t hz, uint32_t band)        /* replaces bl c00632c4 @ 0xC00C561E (TX on) */
 {
     int dig;
+    /* DMR: a repeater or duplex hotspot always sends on another frequency than it receives. Without a transmit shift it
+       is a simplex hotspot or a radio, which never answers the walk (walk.c): TXCFG mode bit 31. Here, because the DSP
+       reads it when the ARM turns its TX on, which comes after this. The band from DISP_SEL, as TXCFG's: the stock's
+       c00aaa7e is only the unit the radio task handled last, in this task (0xF) it may be the other band */
+    if (rf_inhibit || hz != RX_HZ((DISP_SEL & 1u) + 1u)) TXCFG[1] &= ~(1u << 31);
+    else TXCFG[1] |= 1u << 31;
     if (rf_inhibit) { rf_blocked++; return; }   /* interlock: no TX frequency/PLL in terminal mode */
     dig = digital_keyup();
     int32_t t = dig ? tx_trim_hz() : 0;
@@ -114,35 +124,26 @@ void trim_set(uint32_t v)
 }
 
 #ifndef TRIM_HOST_TEST                          /* the rest: menu plumbing */
-/* ---- menu item 205 "Hotspot / Terminal" (997): list editor 131: DMR Duplex (walk the repeater) / DMR Simplex
-   (blind wake-up) / MMDVM Terminal (mmdvm.c: D-STAR to and from an MMDVM host on USB/Bluetooth, transmitter off) /
-   MMDVM Hotspot (mmdvm.c: the same host link with the transmitter on: band A is the host's D-STAR RF side) ---- */
-static uint32_t hs_val(uint8_t sel)
-{
-    sel &= SEL_HS;
-    return sel == SEL_HS ? 3u : sel == SEL_TERM ? 2u : sel == SEL_SIMPLEX ? 1u : 0u;
-}
-uint32_t dmr_simplex(void) { trim_set_t t; trim_read(&t); return hs_val(t.sel) == 1u; }
+/* ---- menu item 205 "MMDVM" (997): list editor 131: Off / Terminal (mmdvm.c: D-STAR to and from an MMDVM host on
+   USB/Bluetooth, transmitter off) / Hotspot (mmdvm.c: the same host link with the transmitter on: band A is the host's
+   D-STAR RF side) ---- */
 uint32_t term_setting(void)                     /* 0 off, 1 MMDVM Terminal, 2 MMDVM Hotspot */
 {
     trim_set_t t;
-    uint32_t v;
     trim_read(&t);
-    v = hs_val(t.sel);
-    return v >= 2u ? v - 1u : 0u;
+    return (t.sel & SEL_HS) == SEL_HS ? 2u : (t.sel & SEL_HS) == SEL_TERM ? 1u : 0u;
 }
-uint32_t hs_get(void) { trim_set_t t; trim_read(&t); return hs_val(t.sel); }
+uint32_t hs_get(void) { return term_setting(); }
 void hs_set(uint32_t v)
 {
-    static const uint8_t bits[4] = { 0, SEL_SIMPLEX, SEL_TERM, SEL_HS };
     trim_set_t t;
     trim_read(&t);
-    t.sel = (uint8_t)((t.sel & SEL_TRIM) | bits[v & 3u]);
+    t.sel = (uint8_t)((t.sel & SEL_TRIM) | (v == 2u ? SEL_HS : v == 1u ? SEL_TERM : 0u));
     trim_write(&t);
     mmdvm_term_update(term_setting());
 }
 #define T1_HS 0x7100
-__attribute__((aligned(4))) const int16_t hs_opts[4] = { T1_HS, T1_HS + 1, T1_HS + 2, T1_HS + 3 };
+__attribute__((aligned(4))) const int16_t hs_opts[3] = { 1, T1_HS, T1_HS + 1 };      /* 1 = the stock's "Off" */
 
 /* menu item 207 "DMR Color Code" (992): list editor 132, value in menu.c */
 #define T1_CC 0x7200
@@ -224,7 +225,7 @@ __asm__(
     "    .incbin \"" MENU_SRC "\", 0x3ed5c, 2600\n"
     "    .byte 0, 40, 20, 0x5f\n"
     "    .word trim_get, trim_set, 0, trim_opts\n"
-    "    .byte 0, 3, 0, 0x5f\n"
+    "    .byte 0, 2, 0, 0x5f\n"
     "    .word hs_get, hs_set, 0, hs_opts\n"
     "    .byte 0, 15, 1, 0x5f\n"
     "    .word cc_get, cc_set, 0, cc_opts\n"
@@ -320,8 +321,8 @@ void t1_text(char *dst, int idx)
 {
     char t[20], *p = t;
     int i;
-    if (idx >= T1_HS && idx <= T1_HS + 3) {
-        static const char *const hs_txt[4] = { "DMR Duplex", "DMR Simplex", "MMDVM Terminal", "MMDVM Hotspot" };
+    if (idx >= T1_HS && idx <= T1_HS + 1) {
+        static const char *const hs_txt[2] = { "Terminal", "Hotspot" };
         const char *s = hs_txt[idx - T1_HS];
         for (i = 0; i < 20; i++) { dst[i] = *s; if (*s) s++; }
         return;

@@ -13,6 +13,9 @@ static uint8_t DISP_SEL, bcls[2] = { 3, 3 };
 #define BAND_CLASS(b) bcls[b]
 #define LAMP_REQUEST(a, b) ((void)0)
 #define TX_OFF() ((void)0)
+static uint32_t rx_hzs[3] = { 0, 435000000u, 435000000u };  /* the bands (1 A, 2 B) receive here */
+#define rx_hz rx_hzs[1]
+#define RX_HZ(b) rx_hzs[b]
 #include "../arm/trim.c"
 uint8_t rf_inhibit, rf_blocked;
 void mmdvm_tx_off(void) {}
@@ -36,6 +39,13 @@ int main(void)
     for (v = 0; v < 41; v++) { trim_set(v); CHECK(trim_get() == v && tx() == -1000 + 50 * (int)v && (nv[0] & 0xC0) == 0xC0 && nv[1] == (uint8_t)~nv[0], "option %u: %d", v, tx()); }
     trim_set(99); CHECK(tx() == 0, "bad option");
     trim_set(30); TXCFG[1] = 0; CHECK(tx() == 0, "D-STAR shifted"); TXCFG[1] = 2; bcls[0] = 0; CHECK(tx() == 0, "FM shifted");
+    /* TXCFG bit 31: no DMR walk on a channel that sends where it receives */
+    rx_hz = 433650000u; TXCFG[1] = 1; tx(); CHECK(TXCFG[1] == (1u | 1u << 31), "simplex channel: %08x", TXCFG[1]);
+    rx_hz = 441250000u; tx(); CHECK(TXCFG[1] == 1, "repeater channel: %08x", TXCFG[1]);
+    DISP_SEL = 1; rx_hzs[2] = 433650000u; tx(); CHECK(TXCFG[1] == (1u | 1u << 31), "band B simplex: %08x", TXCFG[1]);
+    DISP_SEL = 0; tx(); CHECK(TXCFG[1] == 1, "back on band A, repeater: %08x", TXCFG[1]);
+    rx_hz = 433650000u;
+    tx(); rf_inhibit = 1; tx(); CHECK(TXCFG[1] == 1, "terminal mode: %08x", TXCFG[1]);
     puts(fails ? "FAILED" : "PASS");
     return fails != 0;
 }

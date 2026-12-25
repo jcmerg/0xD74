@@ -3,6 +3,25 @@
 Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
 you update: see [Flash](README.md#flash).
 
+## V2.11 (2026-12-25)
+
+### Added
+- **DMR from simplex hotspots and other radios is received.** They mark their bursts with another sync pattern than
+  repeaters and duplex hotspots do; up to V2.10 only the latter was recognised, so DMR on simplex stayed silent.
+
+### Changed
+- **DMR simplex or duplex follows the channel:** with a transmit shift the radio wakes the repeater and waits for it,
+  without one it sends right away. The settings "DMR Duplex" and "DMR Simplex" in menu 997 are gone; the menu is now called
+  **MMDVM** with Off, Terminal and Hotspot. A radio set to either of the old values reads Off.
+
+### Fixed
+- **Every caller gets an entry in the RX history.** When callers followed each other almost without a pause, the radio
+  carried on the same entry and only the last of them was left. `LASTHEARD.CSV` had them all.
+- **DMR hotspots that send like a repeater but without its timeslot marks** (some simplex hotspots): the radio took noise
+  for the marks and could drop parts of a call as the wrong timeslot. Such calls now play on either timeslot setting.
+- **DMR calls from a radio or simplex hotspot no longer stay silent when the receiver starts with the wrong signal
+  polarity:** it is recognised after about two seconds of speech. Before, only a repeater's idle bursts gave it away.
+
 ## V2.10 (2026-12-25)
 
 ### Changed

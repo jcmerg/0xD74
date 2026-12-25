@@ -77,8 +77,8 @@ Also included:
 - **Mode icons** DMR, YSF, NXD, M17 and P25 in place of DV/DR while one of these calls is on the band, or while UR
   selects the mode.
 - **UR-field transmit targets.** Type `TG91`, `YSF`, `NX10`, `M17ECHO` or `P2510` as the UR call in DV mode.
-- **Menu items** for DMR ID, DMR color code, NXDN ID, Pager RIC, Digital TX Trim, Hotspot / Terminal and P25 NAC
-  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.10, also shown as "Current Version" in
+- **Menu items** for DMR ID, DMR color code, NXDN ID, Pager RIC, Digital TX Trim, MMDVM and P25 NAC
+  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.11, also shown as "Current Version" in
   programming mode), while CAT `FV` still reports V1.11 so Kenwood's software keeps working.
 - **Pager messages** in the stock APRS message list, with pop-up and beep; **pages sent** from the same screen;
   DAPNET **Skyper rubrics** and the **DAPNET clock**.
@@ -94,8 +94,8 @@ Also included:
 ## Screenshots
 
 These are taken from the radio's own framebuffer over USB with `tools/thd74dbg.py shot` (needs a `DEBUG=1` or
-`CRASHLOG=1` build, see [Build](#build)). Callsigns, names and IDs are blanked. The hotspot, terminal and ID
-pictures are from earlier versions.
+`CRASHLOG=1` build, see [Build](#build)). Callsigns, names and IDs are blanked. The pictures of the hotspot and
+terminal mode and of the IDs are from earlier versions.
 
 <table>
   <tr>
@@ -119,7 +119,7 @@ pictures are from earlier versions.
     <td align="center"><img src="docs/images/menu_rubrics.png" width="240"><br><sub><b>DAPNET rubrics</b>: menus 670–679</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="docs/images/menu_hotspot.png" width="240"><br><sub><b>Hotspot / Terminal</b>: menu 997</sub></td>
+    <td align="center"><img src="docs/images/menu_hotspot.png" width="240"><br><sub><b>MMDVM</b>: off, terminal or hotspot<br>mode, menu 997</sub></td>
     <td align="center"><img src="docs/images/hot_main.png" width="240"><br><sub><b>MMDVM hotspot mode</b></sub></td>
     <td align="center"><img src="docs/images/term_main.png" width="240"><br><sub><b>MMDVM terminal mode</b></sub></td>
   </tr>
@@ -172,13 +172,13 @@ The codeplug editor, with made-up data:
 
   Versions up to V2.07 had an **Auto** setting that measured the hotspot's signal. It was too inexact and is gone; a radio
   set to Auto now uses 0 Hz. If Auto worked for you, note its value before you update and set it by hand.
-- **DMR slot timing in DMR Simplex mode (997) is blind.** Without the walk, the D74 can't hear the hotspot between the
+- **DMR slot timing on a channel without a transmit shift is blind.** Without the walk, the D74 can't hear the hotspot between the
   wake-up and the call, so it puts its bursts a fixed time after the wake-up. That time was calibrated against an
   MMDVM_HS Dual Hat (v1.6.5, MMDVMHost 20240210) on a Pi Zero W, at 108 symbols for TS2 and 234 for TS1. A
   hotspot with different latency can need other values: if the hotspot logs "Downlink Activate" but no voice
   header, recalibrate. Build with `-DTX_SHIFT_SWEEP=36`, power-cycle the radio, make 8 key-ups, and see which
   ones the hotspot accepts. Each key-up *n* uses a shift of (*n*−1)×36 symbols. Then set `TX_SHIFT_SYMS` in
-  `src/dsp/hook.c`. In Duplex mode the call is timed from the downlink, so this doesn't apply.
+  `src/dsp/hook.c`. On a channel with a shift the call is timed from the downlink, so this doesn't apply.
 - **Duplex hotspots need a good link.** A duplex hotspot hears much worse while it transmits its own downlink.
   A path that is fine for D-STAR, and for the DMR wake-up, can still lose DMR, YSF and NXDN voice. This happened
   in testing: the hotspot was behind a metal wall about 25 ft away. Move closer, or improve the antenna
@@ -200,7 +200,7 @@ The codeplug editor, with made-up data:
   most recent call.
 - **In MMDVM terminal mode, DMR and NXDN are not tested yet.** D-STAR, YSF and P25 have been tested with echoes and
   parrots. D-STAR was tested with BlueDV Connect (Android, Bluetooth) and DroidStar (macOS, USB), YSF and P25 with a
-  macOS client that embeds MMDVMHost. BlueDV for Windows is not tested. While 997 = MMDVM Terminal, DV/DR key-ups
+  macOS client that embeds MMDVMHost. BlueDV for Windows is not tested. While 997 = Terminal, DV/DR key-ups
   never go on the air, including APRS/D-PRS beacons sent in DV.
 - **The display may stay dark when you key up in terminal mode** in DMR, YSF, P25 or NXDN. Over the air it lights as usual.
 - **Watch for freezes during terminal-mode key-ups.** Test builds before V0.06b froze a few times. The likely cause, a task
@@ -367,11 +367,11 @@ same reason a German pager shows `@` as `§`, as with DAPNET.
 - **663 Pager Clock**: `On` sets the radio's date and time from DAPNET's time page (RIC 2504), converted to local
   time with the radio's Time Zone setting. `Off` by default.
 
-**Pager hotspot: POCSAG in the MMDVM hotspot mode.** With menu 997 on `MMDVM Hotspot` the radio is also a DAPNET
+**Pager hotspot: POCSAG in the MMDVM hotspot mode.** With menu 997 on `Hotspot` the radio is also a DAPNET
 transmitter: [MMDVMHost](https://github.com/g4klx/MMDVMHost) with `[POCSAG] Enable=1`, `[POCSAG Network] Enable=1` and
 a POCSAG `Frequency`, plus [DAPNETGateway](https://github.com/g4klx/DAPNETGateway) logged in to DAPNET, send pages to
 the radio over USB (MMDVM `0x50`). There is no separate switch: with POCSAG off in MMDVMHost, or 997 not on
-`MMDVM Hotspot`, the radio sends no pages. (UniPager's MMDVM type needs the DAPNET v2 core on AMPRNet.) Pages go out
+`Hotspot`, the radio sends no pages. (UniPager's MMDVM type needs the DAPNET v2 core on AMPRNet.) Pages go out
 at 1200 bit/s on band A, the hotspot's RF side:
 
 - In VFO mode the radio tunes band A to the POCSAG frequency, in FM (from DV or NFM: POCSAG wants the full
@@ -411,8 +411,8 @@ under **Menu → Configuration → System**:
 - **994 NXDN ID**;
 - **995 Pager RIC**: only pages to this RIC pop up; 0 shows all;
 - **996 Digital TX Trim**: see [Known issues](#known-issues);
-- **997 Hotspot / Terminal**: **DMR Duplex** (the default), **DMR Simplex** (see below), **MMDVM Terminal** (see
-  [MMDVM terminal mode](#mmdvm-terminal-mode-bluedv-mmdvmhost)) or **MMDVM Hotspot** (see
+- **997 MMDVM**: **Off** (the default), **Terminal** (see
+  [MMDVM terminal mode](#mmdvm-terminal-mode-bluedv-mmdvmhost)) or **Hotspot** (see
   [MMDVM hotspot mode](#mmdvm-hotspot-mode));
 - **998 P25 NAC**: **Auto** (the default) or a fixed NAC; see [Known issues](#known-issues).
 
@@ -441,7 +441,7 @@ example `TG92 TS2 CC7`. In MMDVM terminal mode the host's color code is used.
 > **Upgrading from V0.05b or earlier:** those versions always transmitted on color code 1 and played DMR with any color
 > code. If your repeater or hotspot uses another one, set it, or the radio will stay silent on it.
 
-**Starting a DMR call: just press PTT and hold it.** With 997 = DMR Duplex, the D74 "walks the repeater" like a
+**Starting a DMR call: just press PTT and hold it.** On a channel with a transmit shift, the D74 "walks the repeater" like a
 commercial DMR radio:
 1. It sends a short wake-up.
 2. It drops back to receive while you keep holding PTT, and listens for the hotspot's downlink.
@@ -451,8 +451,10 @@ When the hotspot answers you hear a short **talk-permit beep** and the radio key
 press PTT: start talking then.
 If nothing answers, it wakes the hotspot again, up to 6 tries, then gives up with a **deny beep**. A duplex hotspot (two antennas or two
 radio chips, like the MMDVM Dual Hat) or a repeater answers every time. A **simplex** hotspot never transmits
-while it receives, so the walk can't hear it: set 997 to **DMR Simplex**. The D74 then sends one long blind wake-up
-and the call in a single transmission, as earlier versions did.
+while it receives, and neither does another radio, so the walk can't hear them. A channel **without a transmit shift** is
+therefore simplex: the D74 sends one long blind wake-up and the call in a single transmission. There is nothing to set.
+A simplex hotspot must receive and send on the same frequency; with two different ones the D74 takes it for a duplex
+hotspot, and the call ends with the deny beep.
 
 **To hear the talk-permit and deny beeps, turn the radio's beeps on:** menu **914 Beep** = On, and set
 menu **915 Beep Volume** high enough to hear (level 1 is easy to miss). With Beep off the walk still works, but
@@ -474,7 +476,7 @@ The D74 can be the "modem" of a reflector client on a PC or phone, with no
 hotspot and no RF. D-STAR works with any of the clients below. DMR, YSF, P25 and NXDN need a host that sends MMDVM frames for
 those modes, such as MMDVMHost; put the band in DV and set the UR call to the mode's target (`YSF`, `P2510`, `TG91`…):
 
-1. Set **Menu → Configuration → System → 997 Hotspot / Terminal** to **MMDVM Terminal**. A DV or DR band's UR line then
+1. Set **Menu → Configuration → System → 997 MMDVM** to **Terminal**. A DV or DR band's UR line then
    reads **MMDVM TERMINAL** (see [Screenshots](#screenshots)).
 2. Connect the host to the radio's USB port or over Bluetooth:
    - **BlueDV Connect** (Android): turn on the radio's Bluetooth (menu 930), pair the tablet or phone, and connect
@@ -489,7 +491,7 @@ those modes, such as MMDVMHost; put the band in DV and set the UR call to the mo
    off.** The radio's TX indicator may still show. The audio of the reflector plays on the **radio**, not the tablet.
 
 FM key-ups transmit normally; only DV/DR key-ups go to the host. The CAT port keeps working
-alongside (MMDVM frames and CAT commands share it). Set 997 back to DMR Duplex or Simplex for normal over-the-air
+alongside (MMDVM frames and CAT commands share it). Set 997 back to Off for normal over-the-air
 D-STAR and our digital modes.
 
 Tested through the REF001 E echo with **BlueDV Connect** on an Android tablet (Bluetooth) and **DroidStar** on macOS
@@ -509,7 +511,7 @@ In hotspot mode the D74 is the **radio of a D-STAR hotspot**. The host (MMDVMHos
 Pi-Star or WPSD) handles the network side, as it would with an MMDVM hotspot board. The D74 transmits what the host
 sends and passes on what it hears, all on band A's frequency.
 
-1. Set **Menu → Configuration → System → 997 Hotspot / Terminal** to **MMDVM Hotspot**.
+1. Set **Menu → Configuration → System → 997 MMDVM** to **Hotspot**.
 2. Put **band A in DV mode** (not DR) on the hotspot frequency. Use a simplex frequency for a normal hotspot, or set a
    shift/offset if the other radios listen and talk on different frequencies. Keep band A as the operating (PTT)
    band. Band A's UR line then reads **MMDVM HOTSPOT** (see [Screenshots](#screenshots)).
@@ -649,8 +651,8 @@ are still found there, new logs go to `0XD74`):
 
 ### Hotspot notes
 
-Tested with an MMDVM duplex hotspot.
-- **DMR:** tested on a duplex hotspot (BrandMeister). Simplex hotspots are untested.
+Tested with a duplex and a simplex MMDVM hotspot.
+- **DMR:** used with a duplex and a simplex hotspot (BrandMeister). Direct calls between radios are untested.
 - **NXDN:** needs a matching RAN.
 - **M17:** needs an M17-capable stack, because upstream MMDVMHost dropped M17. Examples: WPSD, or an M17 gateway.
 - **P25:** enable P25 in the hotspot (Pi-Star: P25 Mode + P25 Network). The radio's NAC (menu 998) must match the
@@ -806,7 +808,7 @@ programming mode, with a power-cycle in between. The order doesn't matter.
    make flash-arm PORT=/dev/cu.usbmodemXXXX
    ```
 4. Turn the radio off, then **on normally**. You should see the 0xD74 power-on logo, and
-   **Menu → Configuration → System → 991 Version** should show **V2.10**.
+   **Menu → Configuration → System → 991 Version** should show **V2.11**.
 
 Notes:
 - **The bootloader is never touched.** The flasher refuses to write below flash `0x00200000`. Whatever goes wrong
@@ -819,7 +821,7 @@ Notes:
   .venv/bin/python tools/thd74flash.py flashseg --port … --segment DATA_00E0 --image re/v111/02_DATA_00E0_00e00000.bin --execute
   .venv/bin/python tools/thd74flash.py flashstock --port … --firmware re/v111/00_FIRMWARE_00200000.bin --execute
   ```
-- **The version in programming mode** shows 0xD74's version (V2.10). CAT `FV` keeps answering V1.11, so
+- **The version in programming mode** shows 0xD74's version (V2.11). CAT `FV` keeps answering V1.11, so
   Kenwood's PC programming software still recognises the radio.
 
 ## Troubleshooting
@@ -832,7 +834,7 @@ Notes:
 | The radio still looks stock after flashing | Both parts are needed. With only the DSP part, nothing visible changes. |
 | Radio stuck at boot after a DSP flash | Flash the last good DSP image, or the stock `DATA_00E0`. Always build the DSP clean (`make dsp` does). |
 | Digital channel stays silent | Memory name prefix or UR call (see [Using it](#using-it)); the hotspot mode is enabled; the color code (menu 992 or `CC7` in the name), RAN or CAN matches. |
-| DMR key-ups wake the hotspot but no call follows | Menu 997: **DMR Simplex** for a simplex hotspot, **DMR Duplex** for a duplex one or a repeater. Menu 996 TX trim, the color code, and the link (see [Known issues](#known-issues)). |
+| DMR key-ups wake the hotspot but no call follows | The channel's transmit shift: none for a simplex hotspot, the hotspot's or repeater's for a duplex one. Menu 996 TX trim, the color code, and the link (see [Known issues](#known-issues)). |
 | D-STAR: the hotspot ignores the call | The channel is direct (DV). Use DR mode, or set it in the [codeplug editor](#codeplug-editor) to go through a repeater or hotspot. |
 | Two memories suddenly hold the same channel | [F] then [MR] stores the current channel into another memory. Press [MR] alone to recall one. |
 | Hear noise on a digital channel | Another mode is on the frequency. Stock audio is muted only while a digital-only channel hears a signal we do not decode. |

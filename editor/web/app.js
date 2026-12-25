@@ -80,7 +80,7 @@ const TRIM = Array.from({ length: 41 }, (_, n) => { const v = -1000 + 50 * n; re
 const OD74 = { '650': [[0, 'Off'], [1, 'Low'], [2, 'Normal'], [3, 'High']], '651': [[0, 'TG Filter'], [1, 'TS Filter'], [2, 'TG+TS Filter'], [3, 'Monitor']], '652': [[0, 'Off'], [1, 'On']], '653': [[0, 'DN'], [1, 'VW']], '654': [[0, 'Off'], [1, 'On']], '660': [[0, '512'], [1, '1200'], [2, '2400']], '661': [[0, 'Off'], [1, 'On']],
   '662': [[0, 'Off'], [1, 'On'], [2, 'Named'], [3, 'Monitor']], '663': [[0, 'Off'], [1, 'On']],
   ...Object.fromEntries(Array.from({ length: 10 }, (_, k) => [String(670 + k), Array.from({ length: 96 }, (_, i) => [i, i ? String(i) : 'Off'])])), '992': Array.from({ length: 16 }, (_, i) => [i, String(i)]), '996': TRIM.map((t, i) => [i, t]),
-  '997': ['DMR Duplex', 'DMR Simplex', 'MMDVM Terminal', 'MMDVM Hotspot'].map((t, i) => [i, t]) };
+  '997': ['Off', 'Terminal', 'Hotspot'].map((t, i) => [i, t]) };
 function control(d, v, set) {
   const sel = opts => { const x = el('select'); opts.forEach(([k, t]) => x.add(new Option(t, k))); x.value = v; if (x.value !== String(v)) { x.add(new Option(`(stored ${v})`, v)); x.value = v; } x.onchange = () => set(Number(x.value)); return x; };
   if (d.type === 'choice') return sel(d.options);

@@ -240,13 +240,14 @@ uint32_t p25_tx_nac(void);                      /* menu.c: menu 998 P25 NAC (fix
 void p25_nac_heard(uint32_t nac);               /* menu.c: Auto learns the NAC of received P25 calls */
 static uint32_t p25_nac_rx, p25_nac_band;      /* last received P25 NAC + 1 (0 = none) and its band; stored from the
                                                    UI task, only for a band set up to transmit P25 (see ur_update) */
-uint32_t dmr_simplex(void);                                             /* trim.c */
 extern uint8_t mmdvm_term, mmdvm_hot;                                   /* mmdvm.c: terminal / hotspot mode in effect */
 extern uint8_t mmdvm_host_cc;                                           /* mmdvm.c: the host's DMR colour code */
 static uint32_t tx_cc(uint32_t band)                                    /* terminal mode: the MMDVM host's */
 {
     return mmdvm_term && mmdvm_host_cc < 16u ? mmdvm_host_cc : dmr_cc(band);
 }
+static uint32_t irq_off(void);
+static void irq_back(uint32_t c);
 static void publish_txcfg(uint32_t band, const urmode_t *m)
 {
     uint32_t mode = m->kind == 3 ? 3u | (uint32_t)m->flco << 8 | (uint32_t)m->slot << 24        /* NXDN: RAN */
@@ -262,12 +263,16 @@ static void publish_txcfg(uint32_t band, const urmode_t *m)
     }
     uint32_t id = m->kind == 4 ? m->dst2 : m->kind == 3 ? nxdn_my_id() : dmr_my_id();   /* source ID; 0 = not set:
                                                     the key-up stays D-STAR. M17: text 5 */
-    if (dmr_simplex()) mode |= 1u << 31;        /* menu 997 DMR Hotspot = Simplex: no walk (unused mode bit) */
     if (m->kind == 2 && ysftx_get()) mode |= 1u << 29;                      /* YSF TX (653): VW */
     if (m->kind == 1) mode |= tx_cc(band) << 24 | 1u << 28;                 /* colour code (bit 28: valid, 0 allowed) */
-    if (TXCFG[0] == TXCFG_MAGIC && TXCFG[1] == mode && TXCFG[2] == m->dst && TXCFG[3] == id
+    if (TXCFG[0] == TXCFG_MAGIC && (TXCFG[1] & ~(1u << 31)) == mode && TXCFG[2] == m->dst && TXCFG[3] == id
         && TXCFG[5] == c[0] && TXCFG[6] == c[1] && TXCFG[7] == c[2]) return;
-    TXCFG[1] = mode; TXCFG[2] = m->dst; TXCFG[3] = id;
+    {   /* bit 31 (simplex channel, no walk) is tx_freq()'s (trim.c), in the DSP-control task: kept, in one step */
+        uint32_t i0 = irq_off();
+        TXCFG[1] = mode | (TXCFG[0] == TXCFG_MAGIC ? TXCFG[1] & 1u << 31 : 0);
+        irq_back(i0);
+    }
+    TXCFG[2] = m->dst; TXCFG[3] = id;
     TXCFG[5] = c[0]; TXCFG[6] = c[1]; TXCFG[7] = c[2];
     TXCFG[4] = ++txcfg_seq;
     TXCFG[0] = TXCFG_MAGIC;
@@ -732,6 +737,11 @@ static void lh_end(void)
     sd_log_line(line, (unsigned)(p - line));
 }
 
+/* another caller (or target) without an end between them: reflectors and busy talkgroups follow within a third of a
+   second, the DSP's end comes after a longer gap. The stock's call has to end too, else it goes on under the new name and
+   its RX history keeps the last caller only (ds_end without room for its message: ds_call sends it first) */
+static void call_change(void) { lh_end(); ds_end(); }
+
 /* current DMR call (for the SD lookup answer, which arrives later from the Fs task) */
 static uint32_t dmr_src, dmr_dst;
 static int dmr_pc, dmr_p25, dmr_ts;
@@ -804,7 +814,7 @@ static void dmr_msg(const volatile uint8_t *d)
     dmr_src = ((uint32_t)d[0] << 16) | ((uint32_t)d[1] << 8) | d[2];
     dmr_dst = ((uint32_t)d[3] << 16) | ((uint32_t)d[4] << 8) | d[5];
     dmr_pc = (d[6] & 0x3F) == 3; dmr_p25 = 0; dmr_ts = d[11] <= 2 ? d[11] : 0;
-    if (lh.live && (lh.ysf || lh.src != dmr_src || lh.dst != dmr_dst)) lh_end();   /* new call without an end */
+    if (lh.live && (lh.ysf || lh.src != dmr_src || lh.dst != dmr_dst)) call_change();   /* new call without an end */
     if (!lh.live) lh_start(0, d[7] & 1, dmr_src, dmr_dst, dmr_pc, 0);
     sd_dmr_lookup(dmr_src, &call, &name);         /* cached: names now; else asks the Fs task (ui_dmr_name later) */
     call_band = d[7] & 1; call_live = 1;
@@ -822,7 +832,7 @@ static void p25_msg(const volatile uint8_t *d)
     dmr_dst = ((uint32_t)d[3] << 16) | ((uint32_t)d[4] << 8) | d[5];
     dmr_pc = (d[6] & 0x3F) == 3; dmr_p25 = 1; dmr_ts = 0;
     p25_nac_rx = 1u + ((((uint32_t)d[8] << 8) | d[9]) & 0xFFFu); p25_nac_band = d[7] & 1u; dmr_nac = p25_nac_rx;
-    if (lh.live && (lh.ysf != 4 || lh.src != dmr_src || lh.dst != dmr_dst)) lh_end();
+    if (lh.live && (lh.ysf != 4 || lh.src != dmr_src || lh.dst != dmr_dst)) call_change();
     if (!lh.live) lh_start(4, d[7] & 1, dmr_src, dmr_dst, dmr_pc, 0);
     sd_dmr_lookup(dmr_src, &call, &name);
     call_band = d[7] & 1; call_live = 1;
@@ -848,12 +858,14 @@ static void ysf_msg(const volatile uint8_t *d)
         char cs[11];
         for (i = 0; i < n; i++) { char c = (char)d[i]; cs[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c; }
         cs[n] = 0;
+        if (!n && lh.live && lh.ysf == 1 && lh.dst == d[11] && lh.band == (d[10] & 1))      /* no name this time: the call's */
+            for (i = 0; i < 11; i++) cs[i] = lh.call[i];
         if (lh.live && lh.ysf == 1 && lh.dst == d[11] && n) {          /* another caller (or the first one's name, late) */
             for (i = 0; i < n && cs[i] == lh.call[i]; i++) ;
-            if (lh.call[0] && (i < n || lh.call[n])) lh_end();
+            if (lh.call[0] && (i < n || lh.call[n])) call_change();
             else for (i = 0; i <= n; i++) lh.call[i] = cs[i];
         }
-        if (lh.live && (lh.ysf != 1 || lh.dst != d[11])) lh_end();
+        if (lh.live && (lh.ysf != 1 || lh.dst != d[11])) call_change();
         if (!lh.live) lh_start(1, d[10] & 1, 0, d[11], 0, cs);
         {   /* UR as the channel's: "YSF10" = DG-ID 10 */
             char ur[10], msg[24], *q = put_s(ur, "YSF");
@@ -880,7 +892,7 @@ static void nxdn_msg(const volatile uint8_t *d)
 {
     uint32_t src = ((uint32_t)d[0] << 8) | d[1], dst = ((uint32_t)d[2] << 8) | d[3];
     int grp = d[4] != 0;
-    if (lh.live && (lh.ysf != 2 || lh.src != src || lh.dst != dst)) lh_end();
+    if (lh.live && (lh.ysf != 2 || lh.src != src || lh.dst != dst)) call_change();
     if (!lh.live) lh_start(2, d[5] & 1, src, dst, !grp, 0);
     {
         /* UR as the channel's: "NX202", "NX202/5" (RAN, if not 1), "NXPC4128" */
@@ -938,7 +950,7 @@ static void m17_msg(const volatile uint8_t *d)
     m17_call(d, src); m17_call(d + 6, dst);
     for (i = 0; src[i] || lh.call[i]; i++) if (src[i] != lh.call[i]) { same = 0; break; }
     for (i = 0; same && (dst[i] || lh.dcall[i]); i++) if (dst[i] != lh.dcall[i]) same = 0;
-    if (lh.live && (lh.ysf != 3 || !same)) lh_end();
+    if (lh.live && (lh.ysf != 3 || !same)) call_change();
     if (!lh.live) {
         lh_start(3, d[12] & 1, 0, 0, 0, src);
         for (i = 0; i < 10 && dst[i]; i++) lh.dcall[i] = dst[i];

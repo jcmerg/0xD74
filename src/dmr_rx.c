@@ -2,9 +2,10 @@
  * DMR receiver core (see dmr_rx.h).
  *
  * Signal chain per 48 kHz input sample:
- *   RRC matched filter (81 taps) -> history ring -> BS sync correlator
+ *   RRC matched filter (81 taps) -> history ring -> BS and MS sync correlators
  *   (24 symbol-spaced taps, variance-normalised) -> peak picker.
- * On a BS voice sync (burst A) the burst is sliced using gain/offset fitted
+ * BS syncs come from repeaters and duplex hotspots, MS syncs from simplex hotspots (MMDVMHost Duplex=0) and radios.
+ * On a voice sync (burst A) the burst is sliced using gain/offset fitted
  * on the sync symbols, and bursts B..F of the superframe are scheduled on the
  * 60 ms flywheel (with a small timing search, decision-directed re-fit).
  * Each voice burst yields 3 x 72-bit AMBE+2 frames -> de-interleaved -> callback.
@@ -27,6 +28,7 @@
 #endif
 
 #define BS_VOICE_SYNC  0x755FD7DF75F7ULL     /* BS-sourced voice; BS data = symbol-negated */
+#define MS_VOICE_SYNC  0x7F7D5DD57DFDULL     /* MS-sourced voice, the same way; its correlation with the BS sync is 0 */
 #ifndef DMR_SYNC_THR
 #define DMR_SYNC_THR   0.86f                 /* real syncs ~0.98; noise false-hit rate ~2.7/s at 0.80 */
 #endif
@@ -46,8 +48,8 @@ static const signed char rX[36] = {23,10,22,9,21,8, 20,7,19,6,18,5, 17,4,16,3,15
 static const signed char rY[36] = {0,2,0,2,0,2, 0,2,0,3,0,3, 1,3,1,3,1,3, 1,3,1,3,1,3, 1,3,1,3,1,3, 1,3,1,3,1,3};
 static const signed char rZ[36] = {5,3,4,2,3,1, 2,0,1,13,0,12, 22,11,21,10,20,9, 19,8,18,7,17,6, 16,5,15,4,14,3, 13,2,12,1,11,0};
 
-static signed char sync_sym[24];
-static float sync_symf[24];
+static signed char sync_sym[2][24];           /* [0] BS, [1] MS */
+static float sync_symf[2][24];
 static uint32_t sf_counter;
 
 #define YAT(rx, tt) DMR_YAT(rx, tt)
@@ -273,7 +275,7 @@ static int decode_burst(dmr_rx_t *rx, dmr_pend_t *p)
         for (d = -DMR_FLY_SEARCH; d <= DMR_FLY_SEARCH; d++) {
             float *ys = s_ys, *ss = s_ss, gg, cc, r;
             int k;
-            for (k = 0; k < 24; k++) { ys[k] = YAT(rx, p->ts + d - (uint32_t)(23 - k) * DMR_SPS); ss[k] = sync_sym[k]; }
+            for (k = 0; k < 24; k++) { ys[k] = YAT(rx, p->ts + d - (uint32_t)(23 - k) * DMR_SPS); ss[k] = sync_sym[p->ms][k]; }
             r = ls_fit(ys, ss, 24, &gg, &cc);
             if (gg > 0 && r / (gg * gg) < best_e) { best_e = r / (gg * gg); best_d = d; g = gg; c = cc; }
         }
@@ -381,7 +383,7 @@ RX_COLD static void decode_data_burst(dmr_rx_t *rx, dmr_pend_t *p)
     for (d = -DMR_FLY_SEARCH; d <= DMR_FLY_SEARCH; d++) {
         float *ys = s_ys, *ss = s_ss, gg, cc, r;
         int k;
-        for (k = 0; k < 24; k++) { ys[k] = YAT(rx, p->ts + d - (uint32_t)(23 - k) * DMR_SPS); ss[k] = -(float)sync_sym[k]; }
+        for (k = 0; k < 24; k++) { ys[k] = YAT(rx, p->ts + d - (uint32_t)(23 - k) * DMR_SPS); ss[k] = -(float)sync_sym[p->ms][k]; }
         r = ls_fit(ys, ss, 24, &gg, &cc);
         if (gg > 0 && r / (gg * gg) < best_e) { best_e = r / (gg * gg); best_d = d; g = gg; c = cc; }
     }
@@ -431,14 +433,14 @@ RX_COLD void dmr_rx_bits(dmr_rx_t *rx, const uint8_t b[33], int voice, int burst
     decode_lc(rx, s_bits, dt);
 }
 
-RX_SMALL static void add_pend(dmr_rx_t *rx, uint32_t ts, int burst, int search, uint32_t sf)
+RX_SMALL static void add_pend(dmr_rx_t *rx, uint32_t ts, int burst, int search, uint32_t sf, int ms)
 {
     int i;
     for (i = 0; i < DMR_MAXPEND; i++) {
         if (!rx->pend[i].used) {
             rx->pend[i].used = 1; rx->pend[i].ts = ts; rx->pend[i].due = ts + DUE_AFTER;
             rx->pend[i].burst = (signed char)burst; rx->pend[i].search = (short)search;
-            rx->pend[i].sf = sf; rx->pend[i].st = 0; rx->pend[i].have_lv = 0; rx->pend[i].g = 0; rx->pend[i].b = 0;
+            rx->pend[i].sf = sf; rx->pend[i].ms = (int8_t)ms; rx->pend[i].st = 0; rx->pend[i].have_lv = 0; rx->pend[i].g = 0; rx->pend[i].b = 0;
             return;
         }
     }
@@ -446,50 +448,67 @@ RX_SMALL static void add_pend(dmr_rx_t *rx, uint32_t ts, int burst, int search, 
 
 #define POL_SPACING_TOL 24
 #define POL_FLIP_SCORE  3
+#define POL_VOICE_RUN   5
 
-RX_COLD static int near60(uint32_t a, uint32_t b)
+RX_COLD static int near_n60(uint32_t a, uint32_t b, uint32_t n)      /* a n bursts of one slot after b */
 {
-    int32_t d = (int32_t)(a - b) - (int32_t)FLY_SPACING;
+    int32_t d = (int32_t)(a - b) - (int32_t)(n * FLY_SPACING);
     return d > -POL_SPACING_TOL && d < POL_SPACING_TOL;
 }
 
 /* CACH (12 symbols before the burst) -> TACT bits AT, TC, LS1, LS0 + Hamming H0..H2 at CACH bits
-   0, 4, 8, 12, 14, 18, 22 (MMDVM DMRTX::createCACH); levels from a fit to the 24 sync symbols */
+   0, 4, 8, 12, 14, 18, 22 (MMDVM DMRTX::createCACH); levels from a fit to the 24 sync symbols.
+   Some simplex hotspots send BS syncs too, but key every burst: no CACH, noise in its place, and the three parity bits
+   let one in eight through as a random timeslot. So the 12 symbols must also lie on the four levels: mean squared
+   error below CACH_MAX_ERR (noise passes 2 % at most, before the parity; a CACH with 2 % symbol errors 80 %) */
+#define CACH_MAX_ERR 0.25f
 RX_COLD static void cach_tact(dmr_rx_t *rx, uint32_t ts, int sign)
 {
-    float ys[24], ss[24], g, c, ig;
+    float ys[24], ss[24], g, c, ig, e = 0;
     int k, b[24], at, tc, ls1, ls0;
-    for (k = 0; k < 24; k++) { ys[k] = YAT(rx, ts - (uint32_t)(23 - k) * DMR_SPS); ss[k] = (float)(sign * sync_sym[k]); }
+    for (k = 0; k < 24; k++) { ys[k] = YAT(rx, ts - (uint32_t)(23 - k) * DMR_SPS); ss[k] = (float)(sign * sync_sym[0][k]); }
     ls_fit(ys, ss, 24, &g, &c);
     if (!(g > 0)) return;
     ig = 1.0f / g;
     for (k = 0; k < 12; k++) {
-        int d = sym2dibit(slice((YAT(rx, ts - (uint32_t)(89 - k) * DMR_SPS) - c) * ig));
+        float v = (YAT(rx, ts - (uint32_t)(89 - k) * DMR_SPS) - c) * ig;
+        int s = slice(v), d = sym2dibit(s);
+        e += (v - (float)s) * (v - (float)s);
         b[2 * k] = (d >> 1) & 1; b[2 * k + 1] = d & 1;
     }
+    if (e > 12.0f * CACH_MAX_ERR) { rx->n_cach_bad++; return; }
     at = b[0]; tc = b[4]; ls1 = b[8]; ls0 = b[12];
     if (b[14] != (at ^ tc ^ ls1) || b[18] != (tc ^ ls1 ^ ls0) || b[22] != (at ^ tc ^ ls0)) { rx->n_cach_bad++; return; }
     rx->n_cach_ok++;
     rx->cach_ts = ts; rx->cach_tc = tc; rx->cach_new = 1;
 }
 
-RX_COLD static void on_sync(dmr_rx_t *rx, uint32_t ts, int sign, float c2)
+RX_COLD static void on_sync(dmr_rx_t *rx, uint32_t ts, int sign, float c2, int ms)
 {
     int i;
-    cach_tact(rx, ts, sign);
+    if (!ms) cach_tact(rx, ts, sign);             /* only a downlink has a CACH */
     /* polarity check: same-sign syncs 60 ms apart (same slot; the other slot's
-       syncs interleave at 30 ms, so look at the last two) are data/idle bursts */
+       syncs interleave at 30 ms, so look at the last two) are data/idle bursts.
+       A radio or simplex hotspot sends only a few of those at a call's start and with the wrong polarity its whole
+       call stayed silent: "data" syncs in the voice superframes' 360 ms raster, POL_VOICE_RUN in a row with none in
+       between, are voice syncs. (Fewer in a row: idle bursts of a weak signal with most syncs lost look the same) */
     if (sign > 0) {
-        if ((rx->pos_n > 0 && near60(ts, rx->pos_ts[0])) || (rx->pos_n > 1 && near60(ts, rx->pos_ts[1]))) rx->inv_score++;
+        if ((rx->pos_n > 0 && near_n60(ts, rx->pos_ts[0], 1)) || (rx->pos_n > 1 && near_n60(ts, rx->pos_ts[1], 1))) rx->inv_score++;
+        else if ((rx->pos_n > 0 && near_n60(ts, rx->pos_ts[0], 6)) || (rx->pos_n > 1 && near_n60(ts, rx->pos_ts[1], 6))) rx->inv_run = 0;
         rx->pos_ts[1] = rx->pos_ts[0]; rx->pos_ts[0] = ts; if (rx->pos_n < 2) rx->pos_n++;
     } else {
-        if (((rx->neg_n > 0 && near60(ts, rx->neg_ts[0])) || (rx->neg_n > 1 && near60(ts, rx->neg_ts[1]))) && rx->inv_score > 0)
-            rx->inv_score--;
+        uint32_t n;
+        int at = 0;                                 /* bursts of this slot since its last "data" sync */
+        for (n = 1; n <= 6 && !at; n++)
+            if ((rx->neg_n > 0 && near_n60(ts, rx->neg_ts[0], n)) || (rx->neg_n > 1 && near_n60(ts, rx->neg_ts[1], n))) at = (int)n;
+        if (at == 1 && rx->inv_score > 0) rx->inv_score--;
+        if (at == 6) rx->inv_run++;
+        else if (at) rx->inv_run = 0;
         rx->neg_ts[1] = rx->neg_ts[0]; rx->neg_ts[0] = ts; if (rx->neg_n < 2) rx->neg_n++;
     }
-    if (rx->inv_score >= POL_FLIP_SCORE) {
+    if (rx->inv_score >= POL_FLIP_SCORE || rx->inv_run >= POL_VOICE_RUN) {
         rx->pol = -rx->pol;
-        rx->inv_score = 0;
+        rx->inv_score = rx->inv_run = 0;
         rx->n_pol_flips++;
         rx->pos_n = rx->neg_n = 0;
         rx->trk = 0;
@@ -520,12 +539,12 @@ RX_COLD static void on_sync(dmr_rx_t *rx, uint32_t ts, int sign, float c2)
         int m;
         rx->n_sync_voice++;
         if (rx->event_cb) rx->event_cb(rx->ctx, DMR_EV_SYNC_VOICE, ts, c2, 0, 0);
-        add_pend(rx, ts, 0, 3, sf);
-        for (m = 1; m <= 5; m++) add_pend(rx, ts + FLY_SPACING * (uint32_t)m, m, DMR_FLY_SEARCH, sf);
+        add_pend(rx, ts, 0, 3, sf, ms);
+        for (m = 1; m <= 5; m++) add_pend(rx, ts + FLY_SPACING * (uint32_t)m, m, DMR_FLY_SEARCH, sf, ms);
     } else {
         rx->n_sync_data++;
         if (rx->event_cb) rx->event_cb(rx->ctx, DMR_EV_SYNC_DATA, ts, c2, 0, 0);
-        if (rx->lc_cb) add_pend(rx, ts, -1, DMR_FLY_SEARCH, 0);
+        if (rx->lc_cb) add_pend(rx, ts, -1, DMR_FLY_SEARCH, 0, ms);
     }
 }
 
@@ -537,7 +556,7 @@ RX_COLD void dmr_rx_restart(dmr_rx_t *rx)
     for (i = 0; i < 256; i++) rx->xin[i] = 0;
     for (i = 0; i < DMR_SPS * 48; i++) ((float *)rx->ph)[i] = 0;
     for (i = 0; i < DMR_SPS * (1 + DMR_MAXAUX); i++) { ((double *)rx->ph_s)[i] = 0; ((double *)rx->ph_q)[i] = 0; }
-    rx->trk = 0; rx->pos_n = rx->neg_n = 0; rx->inv_score = 0;
+    rx->trk = 0; rx->pos_n = rx->neg_n = 0; rx->inv_score = rx->inv_run = 0;
     rx->cc_rx = rx->cc_alt = -1;
     for (i = 0; i < DMR_MAXAUX; i++) rx->aux_trk[i] = 0;
 }
@@ -578,16 +597,16 @@ RX_COLD void dmr_rx_init(dmr_rx_t *rx, dmr_voice_cb vcb, dmr_event_cb ecb, void 
     rx->pol = 1.0f;
     init_pay_off();
     cc_tables();
-    for (i = 0; i < 24; i++) {
-        unsigned d = (unsigned)((BS_VOICE_SYNC >> (46 - 2 * i)) & 3u);
-        sync_sym[i] = (signed char)(d == 1 ? 3 : d == 0 ? 1 : d == 2 ? -1 : -3);
-        sync_symf[i] = (float)sync_sym[i];
+    for (i = 0; i < 48; i++) {
+        unsigned m = i / 24, d = (unsigned)(((m ? MS_VOICE_SYNC : BS_VOICE_SYNC) >> (46 - 2 * (i % 24))) & 3u);
+        sync_sym[m][i % 24] = (signed char)(d == 1 ? 3 : d == 0 ? 1 : d == 2 ? -1 : -3);
+        sync_symf[m][i % 24] = (float)sync_sym[m][i % 24];
     }
 }
 
 void dmr_rx_process(dmr_rx_t *rx, const int16_t *x, int n)
 {
-    int s, k, i, a;
+    int s, k, i, a, ms;
     for (s = 0; s < n; s++) {
         uint32_t t = rx->t;
         unsigned xi = t & 127u, ph = t % DMR_SPS, pi = (t / DMR_SPS) % 24u;
@@ -642,9 +661,10 @@ void dmr_rx_process(dmr_rx_t *rx, const int16_t *x, int n)
         if (t >= 24 * DMR_SPS + DMR_RRC_NTAPS) {
             {
                 float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+                const float *bs = sync_symf[0];
                 for (k = 0; k < 24; k += 4) {
-                    c0 += sync_symf[k] * r[k];         c1 += sync_symf[k + 1] * r[k + 1];
-                    c2 += sync_symf[k + 2] * r[k + 2]; c3 += sync_symf[k + 3] * r[k + 3];
+                    c0 += bs[k] * r[k];         c1 += bs[k + 1] * r[k + 1];
+                    c2 += bs[k + 2] * r[k + 2]; c3 += bs[k + 3] * r[k + 3];
                 }
                 corr = (c0 + c1) + (c2 + c3); sum = (float)rx->ph_s[ph][0]; sq = (float)rx->ph_q[ph][0];
             }
@@ -672,17 +692,28 @@ void dmr_rx_process(dmr_rx_t *rx, const int16_t *x, int n)
                 }
             }
             if (rx->dmr_off) { rx->t = t + 1; continue; }
+            {                                         /* the MS sync: the stronger of the two counts */
+                float c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+                const float *mp = sync_symf[1];
+                for (k = 0; k < 24; k += 4) {
+                    c0 += mp[k] * r[k];         c1 += mp[k + 1] * r[k + 1];
+                    c2 += mp[k + 2] * r[k + 2]; c3 += mp[k + 3] * r[k + 3];
+                }
+                c0 = (c0 + c1) + (c2 + c3);
+                ms = c0 * c0 > corr * corr;
+                if (ms) corr = c0;
+            }
             e = sq - sum * sum * (1.0f / 24.0f);   /* variance * 24 */
             if (e > 1e-3f && corr * corr > SYNC_THR2 * 216.0f * e) {
                 float c2 = corr * corr / (e * 216.0f);   /* only on candidate peaks */
                 if (!rx->trk || c2 > rx->trk_best) {
-                    rx->trk_best = c2; rx->trk_t = t; rx->trk_sign = corr > 0 ? 1 : -1;
+                    rx->trk_best = c2; rx->trk_t = t; rx->trk_sign = corr > 0 ? 1 : -1; rx->trk_ms = ms;
                 }
                 rx->trk = 1;
             }
             if (rx->trk && (t - rx->trk_t) > 6) {
                 rx->trk = 0;
-                on_sync(rx, rx->trk_t, rx->trk_sign, rx->trk_best);
+                on_sync(rx, rx->trk_t, rx->trk_sign, rx->trk_best, rx->trk_ms);
             }
         }
         rx->t = t + 1;

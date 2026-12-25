@@ -43,13 +43,13 @@ def test_channels():
 
 def test_settings():
     img = blank(); s = cp.settings(img)
-    assert (s['dmr_id'], s['dmr_cc'], s['nxdn_id'], s['p25_nac'], s['pager_ric'], s['hotspot']) == (0, 1, 0, 'Auto', 0, 'DMR Duplex')
+    assert (s['dmr_id'], s['dmr_cc'], s['nxdn_id'], s['p25_nac'], s['pager_ric'], s['mmdvm']) == (0, 1, 0, 'Auto', 0, 'Off')
     def w(a, v): img[a:a + 8] = struct.pack('<II', v, v ^ 0xFFFFFFFF)
     w(0x10E4, (7 ^ 1) << 24 | 1234); w(0x10F0, 1234567); w(0x10F8, 0x8293 << 16 | 4242)
     img[0x10EC:0x10F0] = struct.pack('<BBh', 0x80 | 25, 0xFF ^ (0x80 | 25), 327)
     s = cp.settings(img)
     assert (s['dmr_cc'], s['pager_ric'], s['dmr_id'], s['nxdn_id'], s['p25_nac']) == (7, 1234, 1234567, 4242, '293')
-    assert (s['tx_trim'], s['hotspot']) == ('+200 Hz', 'DMR Simplex')
+    assert (s['tx_trim'], s['mmdvm']) == ('+200 Hz', 'Off')
 
 
 def test_bad_files():
@@ -198,9 +198,9 @@ def test_settings_menu():
     try: cp.set_menu(img, '900', 7); raise AssertionError('900 = 7')
     except ValueError: pass
     # bits: 997 keeps 996 in the same byte, and the check byte follows
-    e = cp.set_menu(cp.set_menu(img, '996', 21), '997', 3)
+    e = cp.set_menu(cp.set_menu(img, '996', 21), '997', 2)
     assert e[0x10EC] == 0xC0 | 22 and e[0x10ED] == e[0x10EC] ^ 0xFF and cp.menu_text(e, by['996']) == '+50 Hz', e[0x10EC:0x10F0]
-    assert cp.menu_text(e, by['997']) == 'MMDVM Hotspot'
+    assert cp.menu_text(e, by['997']) == 'Hotspot'
     e = bytearray(img); e[0x10EC:0x10F0] = struct.pack('<BBh', 0x80, 0x7F, -179)          # Auto of V2.07 and before
     assert cp.menu_text(bytes(e), by['996']) == cp.menu_text(img, by['996']) == cp.settings(bytes(e))['tx_trim'] == '0 Hz'
     # flags

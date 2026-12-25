@@ -340,7 +340,7 @@ export function settings(img) {
     p25_nac: nac & 0x8000 ? hex(nac & 0xFFF, 3) : 'Auto' + (nac & 0xFFF ? ` (heard ${hex(nac & 0xFFF, 3)})` : ''),
     pager_ric: ric & 0x1FFFFF,
     tx_trim: TRIM[trim ? trim - 1 : 20],
-    hotspot: ['DMR Duplex', 'MMDVM Terminal', 'DMR Simplex', 'MMDVM Hotspot'][sel >> 6],
+    mmdvm: ['Off', 'Terminal', 'Off', 'Hotspot'][sel >> 6],
   };
 }
 
@@ -796,8 +796,8 @@ export function _rubrics(img) {
   if (img[0x1792] !== 0xD7 || img[0x1793] !== x) return Array(10).fill(0);
   return r.map(v => v <= 95 ? v : 0);
 }
-export const HOTSPOT = ['DMR Duplex', 'DMR Simplex', 'MMDVM Terminal', 'MMDVM Hotspot'];
-export const HS_BITS = [0x00, 0x80, 0x40, 0xC0];
+export const HOTSPOT = ['Off', 'Terminal', 'Hotspot'];
+export const HS_BITS = [0x00, 0x40, 0xC0];                      // 0x80 (DMR Simplex up to V2.10) reads as Off
 const opts = m => new Map(m.options.map(([k, t]) => [k, t]));        // dict(m['options']): the last one wins
 
 export function _pair(img, a) { return pair(img, a); }
@@ -842,7 +842,7 @@ export function menu_value(img, m) {
     993: ids && 1 <= ids && ids <= 16777215 ? String(ids) : '',
     994: nx & 0xFFFF ? String(nx & 0xFFFF) : '',
     995: ric & 0x1FFFFF ? String(ric & 0x1FFFFF) : '',
-    996: (sel & 63 || 21) - 1, 997: HS_BITS.indexOf(sel & 0xC0),
+    996: (sel & 63 || 21) - 1, 997: HS_BITS.indexOf(sel & 0x40 ? sel & 0xC0 : 0),
     998: nx >>> 16 & 0x8000 ? hex(nx >>> 16 & 0xFFF, 3) : 'Auto',
   };
   if (!hasOwn(v, m.id)) keyError(m.id);
@@ -980,7 +980,7 @@ export function set_menu(img, sid, value) {
     } else {
       let [sel, learned] = _trim(img);
       if (id === '996') sel = sel & 0xC0 | number(value, what, 0, 40) + 1;
-      else sel = sel & 0x3F | HS_BITS[number(value, what, 0, 3)];
+      else sel = sel & 0x3F | HS_BITS[number(value, what, 0, 2)];
       out[0x10EC] = sel; out[0x10ED] = sel ^ 0xFF; put16(out, 0x10EE, learned & 0xFFFF);
     }
   }

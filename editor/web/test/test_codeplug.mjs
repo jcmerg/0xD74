@@ -59,13 +59,13 @@ test('channels', () => {
 test('settings', () => {
   const img = blank();
   let s = cp.settings(img);
-  assert.deepEqual([s.dmr_id, s.dmr_cc, s.nxdn_id, s.p25_nac, s.pager_ric, s.hotspot], [0, 1, 0, 'Auto', 0, 'DMR Duplex']);
+  assert.deepEqual([s.dmr_id, s.dmr_cc, s.nxdn_id, s.p25_nac, s.pager_ric, s.mmdvm], [0, 1, 0, 'Auto', 0, 'Off']);
   const w = (a, v) => img.set(le32(v, ~v >>> 0), a);
   w(0x10E4, (7 ^ 1) << 24 | 1234); w(0x10F0, 1234567); w(0x10F8, (0x8293 << 16 | 4242) >>> 0);
   img.set([0x80 | 25, 0xFF ^ (0x80 | 25), 327 & 255, 327 >> 8], 0x10EC);
   s = cp.settings(img);
   assert.deepEqual([s.dmr_cc, s.pager_ric, s.dmr_id, s.nxdn_id, s.p25_nac], [7, 1234, 1234567, 4242, '293']);
-  assert.deepEqual([s.tx_trim, s.hotspot], ['+200 Hz', 'DMR Simplex']);
+  assert.deepEqual([s.tx_trim, s.mmdvm], ['+200 Hz', 'Off']);
 });
 
 test('bad files', () => {
@@ -263,10 +263,10 @@ test('settings menu', () => {
   cp.MENU.forEach((m, k) => { const x = cp.menu(img)[k]; if (m.type !== 'vfo' && x.value !== 255 && x.value !== '') cp.set_menu(img, m.id, x.value); });
   let e = cp.set_menu(img, '900', 0); assert.ok(e[0x1060] === 0 && cp.menu_text(e, by('900')) === 'Manual');
   raises(() => cp.set_menu(img, '900', 7));
-  e = cp.set_menu(cp.set_menu(img, '996', 21), '997', 3);
+  e = cp.set_menu(cp.set_menu(img, '996', 21), '997', 2);
   assert.ok(e[0x10EC] === (0xC0 | 22) && e[0x10ED] === (e[0x10EC] ^ 0xFF) && cp.menu_text(e, by('996')) === '+50 Hz');
   { const o = Uint8Array.from(img); o.set([0x80, 0x7F, 0x4D, 0xFF], 0x10EC); assert.equal(cp.menu_text(o, by('996')), '0 Hz'); }   // Auto of V2.07 and before
-  assert.equal(cp.menu_text(e, by('997')), 'MMDVM Hotspot');
+  assert.equal(cp.menu_text(e, by('997')), 'Hotspot');
   e = cp.set_menu(img, '406', [0, 4]); assert.ok((e[0x1105] & 0x3F) === 0b10001 && cp.menu_text(e, by('406')) === '$GPGGA, $GPRMC');
   e = cp.set_menu(img, '170', 7); assert.ok(e[0x1024] === 3 && cp.menu_text(e, by('170')) === '700 Hz');
   e = cp.set_menu(img, '413', 1800); assert.ok(e[0x1110] === (1800 & 255) && e[0x1111] === 1800 >> 8);

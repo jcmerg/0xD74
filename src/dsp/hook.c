@@ -2218,8 +2218,8 @@ static int tx_slot = TX_SLOT;
    key-up stays stock D-STAR. No block (older ARM firmware) -> the compile-time TX_DST / TX_FLCO / TX_SLOT. */
 #define TXCFG_ADDR  0x80001F80u
 #define TXCFG_MAGIC 0x54524D44u           /* "DMRT" */
-typedef struct { uint32_t magic, mode, dst, src, seq; char call[12]; } txcfg_t;   /* mode bit 31: menu 997
-                                             "DMR Hotspot" = Simplex (no walk) */
+typedef struct { uint32_t magic, mode, dst, src, seq; char call[12]; } txcfg_t;   /* mode bit 31: channel
+                                             without a transmit shift = simplex (no walk) */
                                           /* mode: kind | flco << 8 | slot << 16 | cc << 24; kind 0 D-STAR, 1 DMR,
                                              2 YSF (dst = DG-ID); call = MY callsign (8, space padded) */
 static txcfg_t txcfg;
@@ -2506,8 +2506,8 @@ COLD static void tx_align(void)
         tx_phase(dl_ts2_tsc[walk_b], now);
         tx_al_mode = 5; walk_st = W_TALK;                         /* the ARM watches the release (WOP_TALK) */
     } else if (dtx.n_wake && !(txcfg.mode >> 31)) {
-        /* a wake-up is due: walk instead (short wake-up, then the ARM drops us to receive). Menu 997 "DMR Hotspot"
-           = Simplex: the blind wake-up below (a simplex hotspot never answers) */
+        /* a wake-up is due: walk instead (short wake-up, then the ARM drops us to receive). A channel without
+           a transmit shift: the blind wake-up below (a simplex hotspot or a radio never answers) */
         if (walk_st != W_REWAKE) walk_try = 0;
         walk_try++;
         dtx.n_wake = 1000; dtx.shift_syms = 0; walk_st = W_WAKE;

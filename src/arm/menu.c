@@ -56,8 +56,7 @@ __asm__(
     "    .hword 0\n"
     "    .word 0\n"
     "    .word 0xc013014f\n"
-    /* item 205: "Hotspot / Terminal" (label 0x7F05), kind 0 = list editor 131 (trim.c): DMR Duplex / DMR Simplex /
-       MMDVM Terminal */
+    /* item 205: "MMDVM" (label 0x7F05), kind 0 = list editor 131 (trim.c): Off / Terminal / Hotspot */
     "    .hword 0x7F05\n"
     "    .byte 0, 0, 0, 0\n"
     "    .hword 0\n"
@@ -653,7 +652,7 @@ void menu_voice(uint32_t a, uint32_t group, uint32_t sub, uint32_t n)   /* repla
 }
 
 /* ---- label getter hook (0xC0000238: ldr r3,[pc,#0]; bx r3; .word t0_label|1) ---- */
-static const char t0_ext[40][20] = { "DMR", "DMR ID", "NXDN ID", "Pager RIC", "Digital TX Trim", "Hotspot / Terminal", "P25 NAC",
+static const char t0_ext[40][20] = { "DMR", "DMR ID", "NXDN ID", "Pager RIC", "Digital TX Trim", "MMDVM", "P25 NAC",
                                       "DMR Color Code", "Digipeater", "Digipeat(MyCall)", "UIcheck", "UIdigipeat",
                                       "UIdigi Aliases", "UIflood", "UIflood Alias", "UIfloodSubstitution", "UItrace",
                                       "UItrace Alias", "Digital Audio", "Voice AGC", "DMR RX", "DMR OVCM",

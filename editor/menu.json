@@ -7711,7 +7711,7 @@
 {
 "id": "997",
 "menu": 997,
-"label": "Hotspot / Terminal",
+"label": "MMDVM",
 "group": "Configuration",
 "sub": "System",
 "conf": "H",
