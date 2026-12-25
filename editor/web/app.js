@@ -291,7 +291,7 @@ $('backups').onclick = async () => { await showBackups(); $('bdlg').showModal();
 $('bdel').onclick = () => forget('Delete all backups in this browser? They cannot be restored.', s => s.clear());
 $('bclose').onclick = () => $('bdlg').close();
 
-// USERS.DB and TGS.DB for the radio's card (databases.js); independent of the codeplug
+// DMR.DB and TGS.DB for the radio's card (databases.js); independent of the codeplug
 const NAMES = {};
 let nbusy = false;
 const num = n => n.toLocaleString('en');
@@ -312,7 +312,7 @@ async function namesDo(out, busy, fn) {                                       //
     }
   } finally { nbusy = false; namesShow(); }
 }
-const IDS = { 'USERS.DB': 'DMR', 'NXDN.DB': 'NXDN' }, idCount = {};
+const IDS = { 'DMR.DB': 'DMR', 'NXDN.DB': 'NXDN' }, idCount = {};
 const idsReady = () => Object.keys(idCount).map(k => `${num(idCount[k])} ${IDS[k]} callsigns ready`).join(', ');
 async function idFiles(files) {                                               // user.csv, nxdn.csv or both
   for (const f of [...files]) {

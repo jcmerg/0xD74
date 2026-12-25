@@ -15,7 +15,7 @@ TH-D74 over USB with Web Serial.
 
 Everything happens in the page. The codeplug is not sent anywhere.
 
-**Names for the SD card** makes `USERS.DB`, `NXDN.DB` and `TGS.DB` and copies them to the radio's card. Its talkgroup download from
+**Names for the SD card** makes `DMR.DB`, `NXDN.DB` and `TGS.DB` and copies them to the radio's card. Its talkgroup download from
 BrandMeister is the page's only connection to the internet (the page's CSP allows no other).
 
 ## Where to open it

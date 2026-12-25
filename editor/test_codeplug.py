@@ -304,11 +304,9 @@ def test_settings_menu():
     g = cp.set_menu(cp.set_menu(cp.set_menu(g, '662', 0), '670', 0), '663', 0)
     assert cp.pair(g, 0x1780) == 1 and cp.menu_text(g, by['662']) == 'Off' and cp.menu_value(g, by['679']) == 95
     assert cp.menu_text(cp.set_menu(g, '662', 2), by['662']) == 'Named'
-    m = cp.set_menu(cp.set_menu(g, '663', 1), '662', 3)          # Monitor: bit 4, bits 0-1 On (an older firmware reads On)
+    m = cp.set_menu(cp.set_menu(g, '663', 1), '662', 3)          # Monitor: bit 4, bits 0-1 On
     assert cp.pair(m, 0x1780) == 0x14 and cp.menu_text(m, by['662']) == 'Monitor' and cp.menu_value(m, by['663']) == 1
     assert cp.pair(cp.set_menu(m, '662', 1), 0x1780) == 4
-    old = bytearray(m); old[0x1780:0x1788] = (3 | 4).to_bytes(4, 'little') + (~7 & 0xFFFFFFFF).to_bytes(4, 'little')
-    assert cp.menu_text(bytes(old), by['662']) == 'On'           # Skyper of V2.04-V2.07
     bad = bytearray(g); bad[0x1793] ^= 1
     assert cp.menu_value(bytes(bad), by['679']) == 0
     for sid, v in (('670', 96), ('662', 4), ('663', 2)):

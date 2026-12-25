@@ -551,10 +551,30 @@ static struct { int live, band, kind; uint8_t my[8], sfx[4], ur[8], rpt[16], msg
 #define ICON_POST  ((void (*)(int, int, int))0xc0037f19u)    /* post (side, icon, variant) to the display task */
 #define MODE_ICON  ((void (*)(int))0xc0054159u)               /* stock: pick and post a band's mode icon */
 static int icon_kind[2];                                      /* what each band's icon shows now (0 = stock) */
+/* Pager channel: an FM / NFM band on which a page was received shows "POC" until its frequency changes, but only while
+ * menu 662 lets it receive pages. Set by the DSP-control task (page_done), cleared by mode_icon_sync. */
+#define KIND_POC     6
+#define BAND_FREQ(b) (*(volatile uint32_t *)(0xC235C1A0u + (b) * 0x28u))   /* current channel RX frequency, Hz */
+static volatile uint32_t poc_freq[2];                         /* the frequency the last page came on, 0 = none */
+static int poc_on(uint32_t band)
+{
+    return BAND_CLASS(band) <= 1u && poc_freq[band] && poc_freq[band] == BAND_FREQ(band) && !pg_off(band)
+        && rx_mode(band) == RXM_FM;
+}
+/* Stock QSO log (menu 180): one line each time a signal opens an FM / NFM band. Not on a pager channel: there every
+ * transmission would be a "QSO" (the pages are in PAGES.CSV). bl @ c00445f8, c004469c -> here; our own key-ups are
+ * logged at c00441d0, unchanged. sel: 1 = band A, 2 = B, 0 = the operating band */
+#define QSO_BAND ((uint32_t (*)(uint32_t))0xc001154bu)
+#define QSO_LOG  ((void (*)(uint32_t, uint32_t))0xc0045289u)
+void qso_log_rx(uint32_t sel, uint32_t type)
+{
+    if (!poc_on(QSO_BAND(sel) & 1u)) QSO_LOG(sel, type);
+}
 static int mode_kind_now(uint32_t band, int *steady)
 {
     int cls = BAND_CLASS(band & 1u);
     *steady = 0;
+    if (poc_on(band & 1u)) { *steady = 1; return KIND_POC; }
     if (cls != 2 && cls != 3) return 0;
     if (ds.live && ds.band == (int)(band & 1u)) { *steady = 1; return ds.kind; }   /* steady: not the blinking FM */
     { urmode_t u; parse_ur(band & 1u, &u); if (u.kind >= 1 && u.kind <= 5) return u.kind; }   /* DV and DR: the UR
@@ -569,7 +589,9 @@ int od74_mode_kind(uint32_t band, uint32_t icon, int *steady)
 #define CALL_POPUP (*(volatile uint8_t *)0xC235D510u)        /* stock call display state: 2, 3 = pop-up open */
 static void mode_icon_sync(int band)                          /* redraw the band's icon if our choice changed */
 {
-    int st, k = mode_kind_now((uint32_t)band, &st);
+    int st, k;
+    if (poc_freq[band] && poc_freq[band] != BAND_FREQ(band)) poc_freq[band] = 0;     /* another channel: FM again */
+    k = mode_kind_now((uint32_t)band, &st);
     if (k == icon_kind[band]) return;
     if (CALL_POPUP >= 2) return;      /* the call pop-up covers the icon: forcing it now drew it over the pop-up;
                                          the screen is redrawn when the pop-up closes, and this catches up then */
@@ -686,7 +708,6 @@ static void ds_end(void)
 
 /* ---- last heard: one CSV line per received call (sdlook.c appends it to LASTHEARD.CSV) ---- */
 #define TIME_GET   ((void (*)(uint8_t *, int))0xc001a89fu)   /* 6 bytes YY MM DD hh mm ss (binary); 1 = read the RTC */
-#define BAND_FREQ(b) (*(volatile uint32_t *)(0xC235C1A0u + (b) * 0x28u))   /* current channel RX frequency, Hz */
 void sd_log_line(const char *s, unsigned n);                            /* sdlook.c */
 int sd_dmr_lookup(uint32_t id, const char **call, const char **name);   /* sdlook.c */
 int sd_nxdn_lookup(uint32_t id, const char **call, const char **name);
@@ -781,7 +802,7 @@ static void dmr_ds(int band, const char *call, const char *name)
     }
     *p = 0;
     /* message line (20 chars): "Alex (Worldwide)"; the talkgroup's name is cut, never the person's, and is left out
-       when fewer than 4 of its chars fit; without a name in USERS.DB the talkgroup's name alone */
+       when fewer than 4 of its chars fit; without a name in DMR.DB the talkgroup's name alone */
     p = msg;
     if (ts) { *p++ = 'T'; *p++ = 'S'; *p++ = (char)('0' + ts); if ((name && name[0]) || (tg && tg[0])) *p++ = ' '; }
     if (name && name[0]) for (q = name; *q && p < msg + 20; ) *p++ = *q++;
@@ -1301,6 +1322,7 @@ static void page_done(void)
     arm_trail(0x41, pg_ric, (uint32_t)pg_flags << 8 | (uint32_t)pg_len);
     if (!pg_len && (!pager_ric() || pager_ric() != pg_ric)) return;   /* tone only: ours alone, noise makes others */
     pager_rx_band = band;
+    if (!(pg_flags & 0x40) && poc_freq[band] != BAND_FREQ(band)) { poc_freq[band] = BAND_FREQ(band); call_do(CALL_SYNC, 0); }
     DISP_REFRESH();
     LAMP_REQUEST(0, 0);
     {   /* pop-up / APRS list only for our own RIC (menu 995); not set: every page (testing) */
@@ -1383,7 +1405,8 @@ void single_strip(void)
     PANE_ERASE();                       /* clears the pane area and stale dual-mode status icons */
     FREQ_POST(band);
     switch (BAND_CLASS(band)) {
-    case 0:  m = "FM"; break;
+    case 0:  m = poc_on(band) ? "POC" : "FM"; break;
+    case 1:  m = poc_on(band) ? "POC" : ""; break;
     case 2:  m = "DR"; break;
     case 3:  { urmode_t u; parse_ur(band, &u); m = u.kind == 1 ? "DMR" : u.kind == 2 ? "YSF" : u.kind == 3 ? "NXD" : u.kind == 4 ? "M17" : u.kind == 5 ? "P25" : "DV"; } break;
     default: m = "";   break;

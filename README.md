@@ -78,7 +78,7 @@ Also included:
   selects the mode.
 - **UR-field transmit targets.** Type `TG91`, `YSF`, `NX10`, `M17ECHO` or `P2510` as the UR call in DV mode.
 - **Menu items** for DMR ID, DMR color code, NXDN ID, Pager RIC, Digital TX Trim, MMDVM and P25 NAC
-  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.12, also shown as "Current Version" in
+  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.13, also shown as "Current Version" in
   programming mode), while CAT `FV` still reports V1.11 so Kenwood's software keeps working.
 - **Pager messages** in the stock APRS message list, with pop-up and beep; **pages sent** from the same screen;
   DAPNET **Skyper rubrics** and the **DAPNET clock**.
@@ -358,6 +358,8 @@ same reason a German pager shows `@` as `§`, as with DAPNET.
   every page as yours and `Monitor` every page as another's. The message list holds 100 entries, and a full list takes
   nothing new while its oldest entry is unread (stock behaviour; sent pages are then missing from it too). The
   pop-up then says `(list full)`, or tells you after sending: read or delete old entries. Every page is still written to `PAGES.CSV`; a page you sent is there too, with the type `sent`.
+- **POC icon:** once a page is received on an FM or NFM channel, it shows POC in place of FM until you change the frequency.
+  Signals received there are not written to the radio's QSO log (180) then; the pages are in `PAGES.CSV`.
 - **670–679 Rubric 1–10**: `Off` or a DAPNET rubric. The radio learns the rubric names that DAPNET sends (RIC 4512);
   these menus list only rubrics whose name it has heard, for example `41 DX-Info` (the names are
   kept on the SD card; without a card only those of the selected rubrics survive power-off). The list's sender column shows 9
@@ -466,7 +468,7 @@ For testing, use parrots (DMR 9990 private call, YSF parrot, NXDN TG 10, M17 ech
 
 **P25.** Set UR to `P25` plus a talkgroup number, such as `P2510`, or name an FM memory channel `P25…` (receive only).
 The radio then decodes P25 Phase 1 voice from any NAC, and shows the caller (P25 IDs on the hotspot networks are DMR
-IDs, so names come from `USERS.DB`) and the talkgroup. Encrypted calls are detected and stay muted. PTT sends a P25
+IDs, so names come from `DMR.DB`) and the talkgroup. Encrypted calls are detected and stay muted. PTT sends a P25
 group call to that talkgroup with your **DMR ID** (menu 993) as the source and the NAC from menu 998; with no DMR ID set, PTT
 sends ordinary D-STAR. `P25…` UR calls
 take precedence over the DMR private-call form `P…`: to make a DMR private call to an ID that starts with 25,
@@ -649,9 +651,8 @@ tested by the host tests (`src/test/digi_test.c`), not yet on the air.
 
 ### SD card (optional)
 
-Files live in `/KENWOOD/TH-D74/0XD74/` on the radio's microSD (before 12/2026 `/KENWOOD/TH-D74/DMR/`; the databases
-are still found there, new logs go to `0XD74`):
-- `USERS.DB`: DMR ID → callsign/name, from RadioID.net's public list (also for P25);
+Files live in `/KENWOOD/TH-D74/0XD74/` on the radio's microSD:
+- `DMR.DB`: DMR ID → callsign/name, from RadioID.net's public list (also for P25);
 - `NXDN.DB`: the same for NXDN IDs;
 - `TGS.DB`: talkgroup names, from BrandMeister. The [codeplug editor](#codeplug-editor) makes all three and copies them to the
   card: button **Names for the SD card**. (On the command line: `tools/dmrdb.py`, with `--nxdn` or `--tg` for the other two);
@@ -818,7 +819,7 @@ programming mode, with a power-cycle in between. The order doesn't matter.
    make flash-arm PORT=/dev/cu.usbmodemXXXX
    ```
 4. Turn the radio off, then **on normally**. You should see the 0xD74 power-on logo, and
-   **Menu → Configuration → System → 991 Version** should show **V2.12**.
+   **Menu → Configuration → System → 991 Version** should show **V2.13**.
 
 Notes:
 - **The bootloader is never touched.** The flasher refuses to write below flash `0x00200000`. Whatever goes wrong
@@ -831,7 +832,7 @@ Notes:
   .venv/bin/python tools/thd74flash.py flashseg --port … --segment DATA_00E0 --image re/v111/02_DATA_00E0_00e00000.bin --execute
   .venv/bin/python tools/thd74flash.py flashstock --port … --firmware re/v111/00_FIRMWARE_00200000.bin --execute
   ```
-- **The version in programming mode** shows 0xD74's version (V2.12). CAT `FV` keeps answering V1.11, so
+- **The version in programming mode** shows 0xD74's version (V2.13). CAT `FV` keeps answering V1.11, so
   Kenwood's PC programming software still recognises the radio.
 
 ## Troubleshooting
@@ -849,7 +850,7 @@ Notes:
 | Two memories suddenly hold the same channel | [F] then [MR] stores the current channel into another memory. Press [MR] alone to recall one. |
 | Hear noise on a digital channel | Another mode is on the frequency. Stock audio is muted only while a digital-only channel hears a signal we do not decode. |
 | Pager messages do not pop up | Menu 995 Pager RIC must match the page's RIC (0 = show every page). |
-| Talkgroup or caller names missing | `USERS.DB` / `NXDN.DB` / `TGS.DB` in `/KENWOOD/TH-D74/0XD74/` on the microSD (codeplug editor: **Names for the SD card**). |
+| Talkgroup or caller names missing | `DMR.DB` / `NXDN.DB` / `TGS.DB` in `/KENWOOD/TH-D74/0XD74/` on the microSD (codeplug editor: **Names for the SD card**). |
 
 ## Repository layout
 

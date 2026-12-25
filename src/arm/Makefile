@@ -5,7 +5,7 @@ STOCK_FW ?= ../../re/v111/00_FIRMWARE_00200000.bin
 BASE_FW ?= $(STOCK_FW)
 OUT ?= ../../build/fw_callerid.bin
 # firmware version (version.c and the header's version field, VER_PATCHES): up to 9 characters
-VERSION ?= V2.12
+VERSION ?= V2.13
 VERSION_HEX := $(shell printf '%-15.15s' '$(VERSION)' | od -An -tx1 | tr -d ' \n')
 
 # power-on logo: full screen 240x180 (logo.c + tools/boot_logo.py --full). LOGO is boot_logo.py's source
@@ -135,11 +135,13 @@ DUAL_PATCHES = --half c008d83a=fb6e:fa12 --half c008d83c=28ff:2801 --bl c008d872
 #  POCSAG TX (pager_tx.c): sent-message record builder c007de88 -> pg_msg_new, list re-send
 #  c007d3d6 -> pg_msg_resend (a message to PG<RIC> becomes a page)
 #  large call pop-up: repeater lines c0050506 -> call_rpt_lines, message line c005074e -> call_msg_line (ui.c)
+# stock QSO log, received FM signals: not on a pager channel (ui.c)
+QSO_PATCHES = --bl c00445f8=qso_log_rx:c0045288 --bl c004469c=qso_log_rx:c0045288
 DIGI_PATCHES = --bl c0050b3e=popup_call:c00105de --bl c005002a=call_rpt_lines:c0050506 --bl c005007e=call_msg_line:c005074e --bl c007d2f2=pg_msg_new:c007de88 --bl c003a094=pg_msg_resend:c007d3d6 --bl c010b4b0=digi_rx_hook:c010b518 --bl c010b416=digi_arm:c010ce44 \
 	--bl c004416e=digi_app_rx:c003a1f0 --bl c0044166=digi_app_stat:c003a1d0 --bl c014d1e8=digi_holdoff:c003a412 \
 	--bl c00a043c=ui_loop_tick:c006464a --bl c00a04b0=ui_app_msg:c0023a60
 image: callerid.elf
-	python3 ../../tools/arm_patch.py $(BASE_FW) callerid.elf $(OUT) --ptr c011a058=dmr_dsp_handler:c00c2cc9 $(UI_PATCHES) $(MENU_PATCHES) $(SD_PATCHES) $(VER_PATCHES) $(TRIM_PATCHES) $(ICON_PATCHES) $(DUAL_PATCHES) $(MMDVM_PATCHES) $(STACK_PATCHES) $(DIGI_PATCHES) $(LOGO_PATCH)
+	python3 ../../tools/arm_patch.py $(BASE_FW) callerid.elf $(OUT) --ptr c011a058=dmr_dsp_handler:c00c2cc9 $(UI_PATCHES) $(MENU_PATCHES) $(SD_PATCHES) $(VER_PATCHES) $(TRIM_PATCHES) $(ICON_PATCHES) $(DUAL_PATCHES) $(QSO_PATCHES) $(MMDVM_PATCHES) $(STACK_PATCHES) $(DIGI_PATCHES) $(LOGO_PATCH)
 
 clean:
 	rm -f callerid.o ui.o menu.o sdlook.o version.o trim.o walk.o dualdv.o mmdvm.o digi.o modeicon.o pager_tx.o dapnet.o pgst.o pghot.o pos.o logo.o callerid.elf \

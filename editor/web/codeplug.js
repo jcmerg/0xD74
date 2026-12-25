@@ -777,7 +777,7 @@ export function list_areas() {
 export const MENU = MENU_JSON;
 export const MENU_BY_ID = new Map(MENU.map(m => [m.id, m]));
 export const VFO_BANDS = [[136, 174], [216, 260], [410, 470]];   // the K model's factory limits, whole MHz
-export const TRIM = range(0, 41).map(n => `${plus(-1000 + 50 * n)} Hz`.replace('+0 Hz', '0 Hz'));   // 996: stored n + 1; 0 (Auto up to V2.07) = 0 Hz
+export const TRIM = range(0, 41).map(n => `${plus(-1000 + 50 * n)} Hz`.replace('+0 Hz', '0 Hz'));   // 996: stored n + 1; 0 (OpenD74's Auto) = 0 Hz
 export const AGC = ['Off', 'Low', 'Normal', 'High'];               // 650 Voice AGC (src/arm/menu.c agc_get)
 export const DMRRX = ['TG Filter', 'TS Filter', 'TG+TS Filter', 'Monitor'];   // 651 DMR RX (src/arm/menu.c dmrmon_get)
 export const DMRRX_BITS = [0x80000000, 0x00800000, 0x80800000, 0];        // bit 31 TG filter, bit 23 TS filter (0: Monitor)
@@ -788,7 +788,7 @@ export const PGRATE = ['512', '1200', '2400'];                              // 6
 export const PGRATE_F = [1, 0, 2];                                          // 0x10F8 bits 28-29 per option (0: an erased word, 1200)
 export const PGCALL = ['Off', 'On'];                                        // 661 Pager TX Call: 0x10F8 bit 30 = Off
 export const PGRX = ['Off', 'On', 'Named', 'Monitor'];                      // 662 Pager RX: 0x1780 bits 0-1 stored 1, 0, 2; Monitor bit 4
-export const PGRX_F = [1, 0, 2, 16];                                       // stored 3 was Skyper (up to V2.07): On
+export const PGRX_F = [1, 0, 2, 16];
 export const PGCLOCK = ['Off', 'On'];                                       // 663 Pager Clock: 0x1780 bit 2
 export const RUBRIC = ['Off', ...range(1, 96).map(String)];                 // 670-679 Rubric 1-10: 0x1788 r[10], 0xD7, XOR ^ 0x5A
 export const RUBRIC_IDS = range(670, 680).map(String);
@@ -800,7 +800,7 @@ export function _rubrics(img) {
   return r.map(v => v <= 95 ? v : 0);
 }
 export const HOTSPOT = ['Off', 'Terminal', 'Hotspot'];
-export const HS_BITS = [0x00, 0x40, 0xC0];                      // 0x80 (DMR Simplex up to V2.10) reads as Off
+export const HS_BITS = [0x00, 0x40, 0xC0];                      // 0x80 (OpenD74's DMR Simplex) reads as Off
 const opts = m => new Map(m.options.map(([k, t]) => [k, t]));        // dict(m['options']): the last one wins
 
 export function _pair(img, a) { return pair(img, a); }

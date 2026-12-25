@@ -1,7 +1,7 @@
 /*
  * SD card services for the DMR/YSF UI:
- * all in /KENWOOD/TH-D74/0XD74 (until 12/2026 /KENWOOD/TH-D74/DMR: the databases are still found there):
- *  - DMR ID -> callsign / first name   USERS.DB       (tools/dmrdb.py)
+ * all in /KENWOOD/TH-D74/0XD74:
+ *  - DMR ID -> callsign / first name   DMR.DB         (tools/dmrdb.py)
  *  - talkgroup -> name                  TGS.DB         (tools/dmrdb.py --tg)
  *  - NXDN ID -> callsign / first name   NXDN.DB        (tools/dmrdb.py --nxdn)
  *  - last-heard log (CSV, appended)     LASTHEARD.CSV
@@ -46,8 +46,7 @@ int msg_put(uint32_t dest, void *b);                                          /*
 
 static const char dir_path[] = "/KENWOOD/TH-D74/0XD74";
 enum { DB_DMR, DB_TG, DB_NXDN, DB_N };                   /* lookup kinds */
-static const char *const db_path[DB_N] = { "/KENWOOD/TH-D74/0XD74/USERS.DB", "/KENWOOD/TH-D74/0XD74/TGS.DB", "/KENWOOD/TH-D74/0XD74/NXDN.DB" };
-static const char *const db_old[2] = { "/KENWOOD/TH-D74/DMR/USERS.DB", "/KENWOOD/TH-D74/DMR/TGS.DB" };   /* before 12/2026 */
+static const char *const db_path[DB_N] = { "/KENWOOD/TH-D74/0XD74/DMR.DB", "/KENWOOD/TH-D74/0XD74/TGS.DB", "/KENWOOD/TH-D74/0XD74/NXDN.DB" };
 static const char db_magic[DB_N] = { 'U', 'T', 'N' };
 static const char log_path[] = "/KENWOOD/TH-D74/0XD74/LASTHEARD.CSV";
 static const char log_head[] = "time,mode,freq_mhz,src_id,callsign,name,dst_type,dst,seconds\r\n";
@@ -100,7 +99,6 @@ static int db_search(int kind, uint32_t id, uint8_t rec[24])
     if (SD_STATE != 2) return -1;
     SD_POWER(1);
     fd = FS_OPEN(db_path[kind], 0, 0);
-    if (fd < 0 && kind < DB_NXDN) fd = FS_OPEN(db_old[kind], 0, 0);
     if (fd >= 0) {
         if (FS_READ(fd, h, 16) == 16 && h[0] == 'D' && h[1] == 'M' && h[2] == 'R' && h[3] == db_magic[kind] && h[8] == 24) {
             hi = (uint32_t)h[4] | (uint32_t)h[5] << 8 | (uint32_t)h[6] << 16 | (uint32_t)h[7] << 24;

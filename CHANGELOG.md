@@ -3,6 +3,20 @@
 Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
 you update: see [Flash](README.md#flash).
 
+## V2.13 (2026-12-25)
+
+### Added
+- **Mode icon POC:** an FM or NFM channel shows POC once a page is received on it, until you change the frequency. With
+  662 Pager RX off it stays FM.
+
+### Changed
+- **The DMR name list is now called `DMR.DB`** (was `USERS.DB`), like `NXDN.DB`. It holds the names for DMR and P25.
+  **When you update, rename the file on the SD card or make it again** with the codeplug editor (Names for the SD card);
+  `USERS.DB` is no longer read. The old folder `/KENWOOD/TH-D74/DMR/` isn't either: all files belong in
+  `/KENWOOD/TH-D74/0XD74/`. You can delete the old file and folder yourself.
+- **QSO log (180):** signals received on a channel shown as POC are no longer logged there. The pages are in `PAGES.CSV`,
+  and your own transmissions are logged as before.
+
 ## V2.12 (2026-12-25)
 
 ### Added

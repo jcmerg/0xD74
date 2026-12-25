@@ -401,8 +401,8 @@ void pgcall_set(uint32_t v) { uint32_t id, nw; nx_read(&id, &nw); nx_write(id, (
 
 /* Pager RX (662), Pager Clock (663), Pager Hotspot (664), Rubric 1..10 (670..679), in the free settings bytes
  * 0x1780..0x17FF; erased / foreign data reads RX On, clock Off, hotspot Off, rubrics Off.
- *  0x1780 {w, ~w}: bits 0-1 RX 0 On, 1 Off, 2 Named, 3 On (Skyper up to V2.07); bit 2 clock On; bit 3 unused; bit 5 YSF/M17 Position (654) On;
- *          bit 4 RX Monitor (bits 0-1 then 0: V2.04 reads On).
+ *  0x1780 {w, ~w}: bits 0-1 RX 0 On, 1 Off, 2 Named; bit 2 clock On; bit 3 unused; bit 5 YSF/M17 Position (654) On;
+ *          bit 4 RX Monitor (bits 0-1 then 0).
  *  0x1788: rubric numbers r[10] (0 Off, 1..95), 0xD7, check (XOR of r[] ^ 0x5A).
  *  0x1794: per rubric slot {u8 rubric, char name[9]}: the learned name, kept over power-off (100 B, to 0x17F7). */
 #define PGRX_ADDR  0x1780u

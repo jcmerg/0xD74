@@ -1,4 +1,4 @@
-// The name files on the radio's microSD card, which src/arm/sdlook.c reads: USERS.DB (DMR ID -> callsign, first name),
+// The name files on the radio's microSD card, which src/arm/sdlook.c reads: DMR.DB (DMR ID -> callsign, first name),
 // NXDN.DB (the same for NXDN IDs, from V2.12 on) and TGS.DB (talkgroup -> name). The same bytes as tools/dmrdb.py makes.
 // Format (little-endian): 16-byte header ("DMRU" / "DMRN" / "DMRT", u32 count, u32 record size 24, u32 0), then records sorted
 // by ID: u32 ID + 20 bytes ASCII, space padded (users: callsign 8 + first name 12; talkgroups: name 20).
@@ -53,7 +53,7 @@ export function* csvRows(text) {
   }
 }
 
-/** RadioID.net's user.csv -> USERS.DB, or its nxdn.csv -> NXDN.DB: both look the same, but NXDN IDs end at 65535 and
+/** RadioID.net's user.csv -> DMR.DB, or its nxdn.csv -> NXDN.DB: both look the same, but NXDN IDs end at 65535 and
  *  almost every DMR ID is far above. Returns { name, bytes, count } */
 export function idsDb(text) {
   let col = null, top = 0;
@@ -71,7 +71,7 @@ export function idsDb(text) {
   }
   if (!recs.size) throw new DatabaseError('There are no IDs in this file.');
   const nxdn = top <= 0xFFFF;
-  return { name: nxdn ? 'NXDN.DB' : 'USERS.DB', ...build(nxdn ? 'DMRN' : 'DMRU', recs, [8, 12]) };
+  return { name: nxdn ? 'NXDN.DB' : 'DMR.DB', ...build(nxdn ? 'DMRN' : 'DMRU', recs, [8, 12]) };
 }
 
 /** BrandMeister's talkgroup list (parsed JSON) -> TGS.DB */

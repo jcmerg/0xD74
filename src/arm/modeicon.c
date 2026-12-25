@@ -1,4 +1,4 @@
-/* 0xD74: our own band mode icons ("DMR", "YSF", "NXD", "M17", "P25") in place of the stock FM / DR / DV icon.
+/* 0xD74: our own band mode icons ("DMR", "YSF", "NXD", "M17", "P25", "POC") in place of the stock FM / DR / DV icon.
  * The display task draws a band's mode icon through 0xc00764c4(side, icon, phase, out)
  * (4 call sites redirected here). For the stock mode icons 7..10 we ask ui.c (od74_mode_icon); if it names one of
  * ours, the stock call restores the background and fills the rectangle, and we blit our 24x12 bitmap there with the
@@ -86,9 +86,23 @@ static const unsigned char icon_P25[24*12] = {
    2, 2,13,13, 2, 2, 2, 2, 2,13,13,13,13,13,13, 2, 2,13,13,13,13, 2, 2, 2,
    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
 };
+static const unsigned char icon_POC[24*12] = {
+   2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+   2, 2,13,13,13,13,13, 2, 2, 2,13,13,13,13, 2, 2, 2,13,13,13,13, 2, 2, 2,
+   2, 2,13,13,13,13,13,13, 2,13,13,13,13,13,13, 2,13,13,13,13,13,13, 2, 2,
+   2, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2,13,13, 2, 2,
+   2, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2, 2, 2, 2, 2,
+   2, 2,13,13,13,13,13,13, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2, 2, 2, 2, 2,
+   2, 2,13,13,13,13,13, 2, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2, 2, 2, 2, 2,
+   2, 2,13,13, 2, 2, 2, 2, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2, 2, 2, 2, 2,
+   2, 2,13,13, 2, 2, 2, 2, 2,13,13, 2, 2,13,13, 2,13,13, 2, 2,13,13, 2, 2,
+   2, 2,13,13, 2, 2, 2, 2, 2,13,13,13,13,13,13, 2,13,13,13,13,13,13, 2, 2,
+   2, 2,13,13, 2, 2, 2, 2, 2, 2,13,13,13,13, 2, 2, 2,13,13,13,13, 2, 2, 2,
+   2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+};
 
-/* index = ui.c's urmode kind: 1 DMR, 2 YSF, 3 NXDN, 4 M17, 5 P25 */
-static const unsigned char *const icons[6] = { 0, icon_DMR, icon_YSF, icon_NXD, icon_M17, icon_P25 };
+/* index = ui.c's urmode kind: 1 DMR, 2 YSF, 3 NXDN, 4 M17, 5 P25; 6 = pager channel (KIND_POC) */
+static const unsigned char *const icons[7] = { 0, icon_DMR, icon_YSF, icon_NXD, icon_M17, icon_P25, icon_POC };
 
 /* ui.c: our mode kind for that band's mode icon (0 = stock icon); steady = draw also in the blink's off phase */
 int od74_mode_kind(uint32_t band, uint32_t icon, int *steady);
@@ -96,7 +110,7 @@ int od74_mode_kind(uint32_t band, uint32_t icon, int *steady);
 void mode_icon_draw(uint32_t side, uint32_t icon, uint32_t phase, uint16_t *out)
 {
     int steady = 0, k = (icon >= 7 && icon <= 10) ? od74_mode_kind(side, icon, &steady) : 0;
-    if (k <= 0 || k > 5) { ICON_DRAW_STOCK(side, icon, phase, out); return; }
+    if (k <= 0 || k > 6) { ICON_DRAW_STOCK(side, icon, phase, out); return; }
     ICON_DRAW_STOCK(side, icon, 0, out);          /* fills out[0..7], restores the background */
     if ((phase != 1 && !steady) || out[2] != 24 || out[3] != 12) return;
     {

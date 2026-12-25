@@ -4,7 +4,7 @@
 <!-- Made by make_single.mjs from index.html and the modules next to it: do not edit here. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fzvJwfOeXrhGhZ65TRbAdv7nZUM8KOzWtUbvaHzlmR8='; style-src 'unsafe-inline'; img-src data:; connect-src https://api.brandmeister.network; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-gxwvK3RXCLMy59PbV0bpLWbYgZXHKbt1BfEWZ/wOI/s='; style-src 'unsafe-inline'; img-src data:; connect-src https://api.brandmeister.network; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>0xD74 codeplug</title>
 <style>
@@ -211,7 +211,7 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
     <li><b>Talkgroup names</b> from BrandMeister
       <p><button id="ntg">Download talkgroups</button> <span id="ntgs" class="ok" aria-live="polite"></span></p></li>
     <li><b>Callsigns and names</b> from RadioID.net
-      <p>RadioID.net lets only you download its lists, not this page. Download <a id="nurl" target="_blank" rel="noopener noreferrer">user.csv</a> for DMR and P25 (about 17 MB) and <a id="nxurl" target="_blank" rel="noopener noreferrer">nxdn.csv</a> for NXDN (1 MB; shown from V2.12 on). Then choose the files or drop them here:</p>
+      <p>RadioID.net lets only you download its lists, not this page. Download <a id="nurl" target="_blank" rel="noopener noreferrer">user.csv</a> for DMR and P25 (about 17 MB; the radio needs V2.13 or later) and <a id="nxurl" target="_blank" rel="noopener noreferrer">nxdn.csv</a> for NXDN (1 MB). Then choose the files or drop them here:</p>
       <div class="drop" id="ndrop"><button id="nusr">Choose the lists</button> <span id="nusrs" class="ok" aria-live="polite"></span><input id="nfile" type="file" accept=".csv,text/csv" multiple hidden></div></li>
     <li><b>Copy to the card</b>
       <p>On the radio, set menu <b>980 USB Function</b> to <b>Mass Storage</b> and connect USB, or put the card into this computer. Then choose the card, or drag its icon here. Files of the same name are replaced, nothing else is touched.</p>
@@ -1014,7 +1014,7 @@ function list_areas() {
 const MENU = MENU_JSON;
 const MENU_BY_ID = new Map(MENU.map(m => [m.id, m]));
 const VFO_BANDS = [[136, 174], [216, 260], [410, 470]];   // the K model's factory limits, whole MHz
-const TRIM = range(0, 41).map(n => `${plus(-1000 + 50 * n)} Hz`.replace('+0 Hz', '0 Hz'));   // 996: stored n + 1; 0 (Auto up to V2.07) = 0 Hz
+const TRIM = range(0, 41).map(n => `${plus(-1000 + 50 * n)} Hz`.replace('+0 Hz', '0 Hz'));   // 996: stored n + 1; 0 (OpenD74's Auto) = 0 Hz
 const AGC = ['Off', 'Low', 'Normal', 'High'];               // 650 Voice AGC (src/arm/menu.c agc_get)
 const DMRRX = ['TG Filter', 'TS Filter', 'TG+TS Filter', 'Monitor'];   // 651 DMR RX (src/arm/menu.c dmrmon_get)
 const DMRRX_BITS = [0x80000000, 0x00800000, 0x80800000, 0];        // bit 31 TG filter, bit 23 TS filter (0: Monitor)
@@ -1025,7 +1025,7 @@ const PGRATE = ['512', '1200', '2400'];                              // 660 Page
 const PGRATE_F = [1, 0, 2];                                          // 0x10F8 bits 28-29 per option (0: an erased word, 1200)
 const PGCALL = ['Off', 'On'];                                        // 661 Pager TX Call: 0x10F8 bit 30 = Off
 const PGRX = ['Off', 'On', 'Named', 'Monitor'];                      // 662 Pager RX: 0x1780 bits 0-1 stored 1, 0, 2; Monitor bit 4
-const PGRX_F = [1, 0, 2, 16];                                       // stored 3 was Skyper (up to V2.07): On
+const PGRX_F = [1, 0, 2, 16];
 const PGCLOCK = ['Off', 'On'];                                       // 663 Pager Clock: 0x1780 bit 2
 const RUBRIC = ['Off', ...range(1, 96).map(String)];                 // 670-679 Rubric 1-10: 0x1788 r[10], 0xD7, XOR ^ 0x5A
 const RUBRIC_IDS = range(670, 680).map(String);
@@ -1037,7 +1037,7 @@ function _rubrics(img) {
   return r.map(v => v <= 95 ? v : 0);
 }
 const HOTSPOT = ['Off', 'Terminal', 'Hotspot'];
-const HS_BITS = [0x00, 0x40, 0xC0];                      // 0x80 (DMR Simplex up to V2.10) reads as Off
+const HS_BITS = [0x00, 0x40, 0xC0];                      // 0x80 (OpenD74's DMR Simplex) reads as Off
 const opts = m => new Map(m.options.map(([k, t]) => [k, t]));        // dict(m['options']): the last one wins
 
 function _pair(img, a) { return pair(img, a); }
@@ -2164,7 +2164,7 @@ return { BLOCK, MIRROR, State, deepEqual, stamp, write_channels };
 })();
 // ---- databases.js
 M.databases = (() => {
-// The name files on the radio's microSD card, which src/arm/sdlook.c reads: USERS.DB (DMR ID -> callsign, first name),
+// The name files on the radio's microSD card, which src/arm/sdlook.c reads: DMR.DB (DMR ID -> callsign, first name),
 // NXDN.DB (the same for NXDN IDs, from V2.12 on) and TGS.DB (talkgroup -> name). The same bytes as tools/dmrdb.py makes.
 // Format (little-endian): 16-byte header ("DMRU" / "DMRN" / "DMRT", u32 count, u32 record size 24, u32 0), then records sorted
 // by ID: u32 ID + 20 bytes ASCII, space padded (users: callsign 8 + first name 12; talkgroups: name 20).
@@ -2219,7 +2219,7 @@ function* csvRows(text) {
   }
 }
 
-/** RadioID.net's user.csv -> USERS.DB, or its nxdn.csv -> NXDN.DB: both look the same, but NXDN IDs end at 65535 and
+/** RadioID.net's user.csv -> DMR.DB, or its nxdn.csv -> NXDN.DB: both look the same, but NXDN IDs end at 65535 and
  *  almost every DMR ID is far above. Returns { name, bytes, count } */
 function idsDb(text) {
   let col = null, top = 0;
@@ -2237,7 +2237,7 @@ function idsDb(text) {
   }
   if (!recs.size) throw new DatabaseError('There are no IDs in this file.');
   const nxdn = top <= 0xFFFF;
-  return { name: nxdn ? 'NXDN.DB' : 'USERS.DB', ...build(nxdn ? 'DMRN' : 'DMRU', recs, [8, 12]) };
+  return { name: nxdn ? 'NXDN.DB' : 'DMR.DB', ...build(nxdn ? 'DMRN' : 'DMRU', recs, [8, 12]) };
 }
 
 /** BrandMeister's talkgroup list (parsed JSON) -> TGS.DB */
@@ -2588,7 +2588,7 @@ $('backups').onclick = async () => { await showBackups(); $('bdlg').showModal();
 $('bdel').onclick = () => forget('Delete all backups in this browser? They cannot be restored.', s => s.clear());
 $('bclose').onclick = () => $('bdlg').close();
 
-// USERS.DB and TGS.DB for the radio's card (databases.js); independent of the codeplug
+// DMR.DB and TGS.DB for the radio's card (databases.js); independent of the codeplug
 const NAMES = {};
 let nbusy = false;
 const num = n => n.toLocaleString('en');
@@ -2609,7 +2609,7 @@ async function namesDo(out, busy, fn) {                                       //
     }
   } finally { nbusy = false; namesShow(); }
 }
-const IDS = { 'USERS.DB': 'DMR', 'NXDN.DB': 'NXDN' }, idCount = {};
+const IDS = { 'DMR.DB': 'DMR', 'NXDN.DB': 'NXDN' }, idCount = {};
 const idsReady = () => Object.keys(idCount).map(k => `${num(idCount[k])} ${IDS[k]} callsigns ready`).join(', ');
 async function idFiles(files) {                                               // user.csv, nxdn.csv or both
   for (const f of [...files]) {

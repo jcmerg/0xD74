@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the TH-D74 DMR ID database for the SD card (src/arm/sdlook.c reads it).
 
-  dmrdb.py [--csv user.csv] [--out USERS.DB]
+  dmrdb.py [--csv user.csv] [--out DMR.DB]
   dmrdb.py --nxdn [--csv nxdn.csv] [--out NXDN.DB]
   dmrdb.py --tg [--json talkgroups.json] [--out TGS.DB]
 
@@ -11,7 +11,7 @@ RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY); downloaded when --cs
 Format (little-endian):
   header 16 B: "DMRU", u32 count, u32 record size (24), u32 0
   records sorted by id: u32 id, char call[8], char name[12]   (ASCII, space padded)
-Copy it to /KENWOOD/TH-D74/0XD74/USERS.DB on the radio's card.
+Copy it to /KENWOOD/TH-D74/0XD74/DMR.DB on the radio's card.
 
 --nxdn: the same from RadioID.net's NXDN list (https://radioid.net/static/nxdn.csv) -> NXDN.DB, header "DMRN".
 
@@ -72,7 +72,7 @@ def main():
     a = ap.parse_args()
     if a.tg:
         return build_tg(a)
-    a.out = a.out or ('NXDN.DB' if a.nxdn else 'USERS.DB')
+    a.out = a.out or ('NXDN.DB' if a.nxdn else 'DMR.DB')
     text = open(a.csv, encoding='utf-8', errors='replace').read() if a.csv else fetch(NXDN_URL if a.nxdn else URL)
     recs = {}
     for row in csv.DictReader(io.StringIO(text)):

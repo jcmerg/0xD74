@@ -23,7 +23,7 @@ const python = (args, input) => {
 };
 const err = m => e => e.name === 'DatabaseError' && e.message.includes(m);
 
-test('USERS.DB as tools/dmrdb.py makes it', () => {
+test('DMR.DB as tools/dmrdb.py makes it', () => {
   const d = idsDb(LIST);
   assert.equal(d.count, 4);
   assert.deepEqual(d.bytes, python(['--csv'], LIST));
@@ -34,7 +34,7 @@ test('NXDN.DB as tools/dmrdb.py makes it', () => {
   const list = HEAD + '65535,N0CALL,A\n2,N1CALL,B\n', d = idsDb(list);
   assert.deepEqual([d.name, d.count], ['NXDN.DB', 2]);
   assert.deepEqual(d.bytes, python(['--nxdn', '--csv'], list));
-  assert.equal(idsDb(HEAD + '2,N1CALL,B\n65536,N0CALL,A\n').name, 'USERS.DB');
+  assert.equal(idsDb(HEAD + '2,N1CALL,B\n65536,N0CALL,A\n').name, 'DMR.DB');
 });
 test('the real lists, when at hand', { skip: !process.env.USER_CSV }, () => {
   const t = readFileSync(process.env.USER_CSV, 'utf-8');
@@ -85,19 +85,19 @@ class Dir {                                                                    /
   }
 }
 test('copy to the card', async () => {
-  const files = { 'USERS.DB': idsDb(LIST).bytes, 'TGS.DB': tgsDb(TGS).bytes };
+  const files = { 'DMR.DB': idsDb(LIST).bytes, 'TGS.DB': tgsDb(TGS).bytes };
   const other = { data: new Uint8Array([1]) }, radio = new Dir('TH-D74', { SETTINGS: other });
   const card = new Dir('NO NAME', { KENWOOD: new Dir('KENWOOD', { 'TH-D74': radio }) }), steps = [];
   await copyToCard(card, files, (n, w) => steps.push(`${w} ${n}`));
-  assert.deepEqual(steps, ['Copying USERS.DB', 'Checking USERS.DB', 'Copying TGS.DB', 'Checking TGS.DB']);
+  assert.deepEqual(steps, ['Copying DMR.DB', 'Checking DMR.DB', 'Copying TGS.DB', 'Checking TGS.DB']);
   const dir = radio.kids['0XD74'];
-  assert.deepEqual(dir.kids['USERS.DB'].data, files['USERS.DB']); assert.deepEqual(dir.kids['TGS.DB'].data, files['TGS.DB']);
+  assert.deepEqual(dir.kids['DMR.DB'].data, files['DMR.DB']); assert.deepEqual(dir.kids['TGS.DB'].data, files['TGS.DB']);
   assert.equal(radio.kids.SETTINGS, other);
   for (const start of [card.kids.KENWOOD, radio, dir]) assert.equal(await cardFolder(start), dir);      // a folder on the way there
-  const old = dir.kids['USERS.DB'].data;
+  const old = dir.kids['DMR.DB'].data;
   dir.bad = 'full';
-  await assert.rejects(copyToCard(card, { 'USERS.DB': new Uint8Array(40) }), e => e.name === 'QuotaExceededError');
-  assert.equal(dir.kids['USERS.DB'].data, old);
+  await assert.rejects(copyToCard(card, { 'DMR.DB': new Uint8Array(40) }), e => e.name === 'QuotaExceededError');
+  assert.equal(dir.kids['DMR.DB'].data, old);
   dir.bad = 'flip';
   await assert.rejects(copyToCard(card, files), err('not what was written'));
   const wrong = new Dir('Documents');

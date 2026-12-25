@@ -12,7 +12,7 @@
  *
  * Menu Configuration > System > 996 "Digital TX Trim": -1000 .. +1000 Hz in 50 Hz steps, 0 Hz by default, for every
  * channel: it corrects this radio's own reference. A hotspot that is off itself is corrected there (RXOffset).
- * Up to V2.07 the first option was Auto: the DSP measured a DMR downlink against the discriminator's DC on idle noise.
+ * In OpenD74 the first option was Auto: the DSP measured a DMR downlink against the discriminator's DC on idle noise.
  * Too inexact (two YSF calls of one hotspot 20 s apart gave +400 and -800 Hz; YSF wants +-75 Hz), and a value learned
  * from one hotspot broke YSF at another (12/2026).
  *
@@ -42,9 +42,9 @@
 #define RX_HZ(b)      (*(volatile uint32_t *)(0xC2356730u + (b) * 0x24u + (RF_BANK(b) == 2u ? 0x130u : 0xA0u)))
 #endif
 
-/* settings 0x10EC: {u8 sel, u8 ~sel, s16 unused (up to V2.07: Auto's learned Hz)}. sel bits 0..5: 1..41 = -1000 + (n-1)*50 Hz,
-   0 (Auto up to V2.07, or never set) = 0 Hz; menu 997 "MMDVM": bits 7..6 = 00 Off, 01 Terminal,
-   11 Hotspot (the settings page has no other free bytes). 10 = Off too: DMR Simplex up to V2.10, now taken from the
+/* settings 0x10EC: {u8 sel, u8 ~sel, s16 unused (OpenD74: Auto's learned Hz)}. sel bits 0..5: 1..41 = -1000 + (n-1)*50 Hz,
+   0 (OpenD74's Auto, or never set) = 0 Hz; menu 997 "MMDVM": bits 7..6 = 00 Off, 01 Terminal,
+   11 Hotspot (the settings page has no other free bytes). 10 = Off too: OpenD74's DMR Simplex, now taken from the
    channel (tx_freq) */
 #define TRIM_ADDR  0x10ECu
 #define TRIM_NOPT  41
