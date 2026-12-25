@@ -212,8 +212,9 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
       <p>RadioID.net lets only you download its list, not this page. <a id="nurl" target="_blank" rel="noopener noreferrer">Download user.csv</a> (about 17 MB), then choose the file or drop it here:</p>
       <div class="drop" id="ndrop"><button id="nusr">Choose user.csv</button> <span id="nusrs" class="ok" aria-live="polite"></span><input id="nfile" type="file" accept=".csv,text/csv" hidden></div></li>
     <li><b>Copy to the card</b>
-      <p>On the radio, set menu <b>980 USB Function</b> to <b>Mass Storage</b> and connect USB, or put the card into this computer. Then choose the card. Files of the same name are replaced, nothing else is touched.</p>
-      <p><button id="ncopy" class="main" disabled>Copy to the card</button> <button id="nsave" disabled>Save the files here</button> <span id="ncops" class="ok" aria-live="polite"></span></p></li>
+      <p>On the radio, set menu <b>980 USB Function</b> to <b>Mass Storage</b> and connect USB, or put the card into this computer. Then choose the card, or drag its icon here. Files of the same name are replaced, nothing else is touched.</p>
+      <p class="dim" id="nmac" hidden>On a Mac, the card is not under Desktop in the choice: look for it under Locations on the left (often NO NAME), or press Shift+Cmd+G and enter <b>/Volumes</b>.</p>
+      <div class="drop" id="ncard"><button id="ncopy" class="main" disabled>Copy to the card</button> <button id="nsave" disabled>Save the files here</button> <span id="ncops" class="ok" aria-live="polite"></span></div></li>
   </ol>
   <footer><span></span><button id="nclose">Close</button></footer></dialog>
 <dialog id="wdlg" aria-labelledby="wt"><h2 id="wt">Write to the radio?</h2>

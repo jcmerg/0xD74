@@ -583,7 +583,7 @@ with the browser's Web Serial; Firefox, Safari and phones have none, and there i
 
 **Names for the SD card.** This button needs no codeplug. It downloads BrandMeister's talkgroup names, turns RadioID.net's
 `user.csv` into the radio's format, and copies both to the microSD card: set menu 980 to **Mass Storage** and connect USB,
-or put the card into the computer. RadioID.net does not let other web pages load its list, so you download that file with
+or put the card into the computer. Choose the card or drag its icon onto the page. RadioID.net does not let other web pages load its list, so you download that file with
 the link and choose it. NXDN IDs have no list on the radio yet.
 
 **What it does to your radio.** It writes through the radio's own PC programming mode. Before writing it saves a backup

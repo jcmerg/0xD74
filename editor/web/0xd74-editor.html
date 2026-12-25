@@ -4,7 +4,7 @@
 <!-- Made by make_single.mjs from index.html and the modules next to it: do not edit here. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hMU53kiPlniGKZZa53u+ktDYNsZgynNx3pb47mYvMfg='; style-src 'unsafe-inline'; img-src data:; connect-src https://api.brandmeister.network; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-CBVr9e/Gzd4LFwrHDLHH5P9ofOk2aA8+n0AYCLwS9Ck='; style-src 'unsafe-inline'; img-src data:; connect-src https://api.brandmeister.network; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>0xD74 codeplug</title>
 <style>
@@ -213,8 +213,9 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
       <p>RadioID.net lets only you download its list, not this page. <a id="nurl" target="_blank" rel="noopener noreferrer">Download user.csv</a> (about 17 MB), then choose the file or drop it here:</p>
       <div class="drop" id="ndrop"><button id="nusr">Choose user.csv</button> <span id="nusrs" class="ok" aria-live="polite"></span><input id="nfile" type="file" accept=".csv,text/csv" hidden></div></li>
     <li><b>Copy to the card</b>
-      <p>On the radio, set menu <b>980 USB Function</b> to <b>Mass Storage</b> and connect USB, or put the card into this computer. Then choose the card. Files of the same name are replaced, nothing else is touched.</p>
-      <p><button id="ncopy" class="main" disabled>Copy to the card</button> <button id="nsave" disabled>Save the files here</button> <span id="ncops" class="ok" aria-live="polite"></span></p></li>
+      <p>On the radio, set menu <b>980 USB Function</b> to <b>Mass Storage</b> and connect USB, or put the card into this computer. Then choose the card, or drag its icon here. Files of the same name are replaced, nothing else is touched.</p>
+      <p class="dim" id="nmac" hidden>On a Mac, the card is not under Desktop in the choice: look for it under Locations on the left (often NO NAME), or press Shift+Cmd+G and enter <b>/Volumes</b>.</p>
+      <div class="drop" id="ncard"><button id="ncopy" class="main" disabled>Copy to the card</button> <button id="nsave" disabled>Save the files here</button> <span id="ncops" class="ok" aria-live="polite"></span></div></li>
   </ol>
   <footer><span></span><button id="nclose">Close</button></footer></dialog>
 <dialog id="wdlg" aria-labelledby="wt"><h2 id="wt">Write to the radio?</h2>
@@ -2612,17 +2613,30 @@ $('nclose').onclick = () => $('ndlg').close();
 $('ntg').onclick = () => namesDo('ntgs', 'Downloading …', async () => { const d = await fetchTgs(); NAMES['TGS.DB'] = d.bytes; return `${num(d.count)} talkgroups ready`; });
 $('nusr').onclick = () => $('nfile').click();
 $('nfile').onchange = async () => { await usersFile($('nfile').files[0]); $('nfile').value = ''; };
-$('ndlg').ondragover = e => { e.preventDefault(); $('ndrop').classList.add('over'); };
-$('ndlg').ondragleave = () => $('ndrop').classList.remove('over');
-$('ndlg').ondrop = e => { e.preventDefault(); $('ndrop').classList.remove('over'); usersFile(e.dataTransfer.files[0]); };
+const over = on => ['ndrop', 'ncard'].forEach(x => $(x).classList.toggle('over', on));
+$('ndlg').ondragover = e => { e.preventDefault(); over(true); };
+$('ndlg').ondragleave = () => over(false);
+$('ndlg').ondrop = async e => {                                               // user.csv, or the card's icon
+  e.preventDefault(); over(false);
+  const it = [...e.dataTransfer.items].find(x => x.kind === 'file'), f = e.dataTransfer.files[0];      // both only valid until the first await
+  if (!it) return;
+  const h = it.getAsFileSystemHandle ? await it.getAsFileSystemHandle().catch(() => null) : null;
+  if (h?.kind !== 'directory') return usersFile(f);
+  if (!Object.keys(NAMES).length) { $('nerr').textContent = 'That is the card. Get the talkgroups or the callsigns first, then drag it here again.'; $('nerr').hidden = false; return; }
+  copyNames(async () => {
+    if (await h.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new DOMException('', 'NotAllowedError');
+    return h;
+  });
+};
 $('nsave').onclick = () => { for (const [name, b] of Object.entries(NAMES)) download(name, b, 'application/octet-stream');
   $('ncops').textContent = 'Saved. Put them into KENWOOD/TH-D74/0XD74 on the card.'; };
 $('ncopy').hidden = !window.showDirectoryPicker;
-$('ncopy').onclick = () => namesDo('ncops', 'Choose the card …', async () => {
-  const card = await showDirectoryPicker({ id: 'card', mode: 'readwrite' });
-  await copyToCard(card, NAMES, (name, what) => { $('ncops').textContent = `${what} ${name} …`; });
+$('nmac').hidden = !/Mac/.test(navigator.platform) || !window.showDirectoryPicker;
+const copyNames = pickCard => namesDo('ncops', 'Choose the card …', async () => {
+  await copyToCard(await pickCard(), NAMES, (name, what) => { $('ncops').textContent = `${what} ${name} …`; });
   return 'Copied and checked. Eject the card on this computer, set menu 980 back, and turn the radio off and on.';
 });
+$('ncopy').onclick = () => copyNames(() => showDirectoryPicker({ id: 'card', mode: 'readwrite' }));
 // MHz typed with a decimal comma (438,725 as on a German keyboard) is the same as with a point
 const point = form => { for (const k of ['freq', 'offset']) if (typeof form[k] === 'string') form[k] = form[k].replace(',', '.'); return form; };
 const F = $('f'), json = (p, o) => post(p, JSON.stringify(o));

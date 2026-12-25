@@ -322,17 +322,30 @@ $('nclose').onclick = () => $('ndlg').close();
 $('ntg').onclick = () => namesDo('ntgs', 'Downloading …', async () => { const d = await fetchTgs(); NAMES['TGS.DB'] = d.bytes; return `${num(d.count)} talkgroups ready`; });
 $('nusr').onclick = () => $('nfile').click();
 $('nfile').onchange = async () => { await usersFile($('nfile').files[0]); $('nfile').value = ''; };
-$('ndlg').ondragover = e => { e.preventDefault(); $('ndrop').classList.add('over'); };
-$('ndlg').ondragleave = () => $('ndrop').classList.remove('over');
-$('ndlg').ondrop = e => { e.preventDefault(); $('ndrop').classList.remove('over'); usersFile(e.dataTransfer.files[0]); };
+const over = on => ['ndrop', 'ncard'].forEach(x => $(x).classList.toggle('over', on));
+$('ndlg').ondragover = e => { e.preventDefault(); over(true); };
+$('ndlg').ondragleave = () => over(false);
+$('ndlg').ondrop = async e => {                                               // user.csv, or the card's icon
+  e.preventDefault(); over(false);
+  const it = [...e.dataTransfer.items].find(x => x.kind === 'file'), f = e.dataTransfer.files[0];      // both only valid until the first await
+  if (!it) return;
+  const h = it.getAsFileSystemHandle ? await it.getAsFileSystemHandle().catch(() => null) : null;
+  if (h?.kind !== 'directory') return usersFile(f);
+  if (!Object.keys(NAMES).length) { $('nerr').textContent = 'That is the card. Get the talkgroups or the callsigns first, then drag it here again.'; $('nerr').hidden = false; return; }
+  copyNames(async () => {
+    if (await h.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new DOMException('', 'NotAllowedError');
+    return h;
+  });
+};
 $('nsave').onclick = () => { for (const [name, b] of Object.entries(NAMES)) download(name, b, 'application/octet-stream');
   $('ncops').textContent = 'Saved. Put them into KENWOOD/TH-D74/0XD74 on the card.'; };
 $('ncopy').hidden = !window.showDirectoryPicker;
-$('ncopy').onclick = () => namesDo('ncops', 'Choose the card …', async () => {
-  const card = await showDirectoryPicker({ id: 'card', mode: 'readwrite' });
-  await copyToCard(card, NAMES, (name, what) => { $('ncops').textContent = `${what} ${name} …`; });
+$('nmac').hidden = !/Mac/.test(navigator.platform) || !window.showDirectoryPicker;
+const copyNames = pickCard => namesDo('ncops', 'Choose the card …', async () => {
+  await copyToCard(await pickCard(), NAMES, (name, what) => { $('ncops').textContent = `${what} ${name} …`; });
   return 'Copied and checked. Eject the card on this computer, set menu 980 back, and turn the radio off and on.';
 });
+$('ncopy').onclick = () => copyNames(() => showDirectoryPicker({ id: 'card', mode: 'readwrite' }));
 // MHz typed with a decimal comma (438,725 as on a German keyboard) is the same as with a point
 const point = form => { for (const k of ['freq', 'offset']) if (typeof form[k] === 'string') form[k] = form[k].replace(',', '.'); return form; };
 const F = $('f'), json = (p, o) => post(p, JSON.stringify(o));
