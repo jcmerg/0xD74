@@ -118,17 +118,18 @@ static const volatile uint8_t *band_name(uint32_t band)                 /* 16 ch
 }
 
 /* a setting written as a word in the memory name, so that it travels in the codeplug (MCP-D74, CHIRP): "CC7" = DMR
-   colour code 7, "TS1" = timeslot 1. Returns the number, -1 = none (or above max) */
+   colour code 7, "TS1" = timeslot 1, "RAN26" = NXDN RAN 26. Returns the number, -1 = none (or above max) */
 static int name_word(uint32_t band, const char *key, int max)
 {
     const volatile uint8_t *n = band_name(band);
-    int i, k, v, prev = ' ';
+    int i, k, v, l = 0, prev = ' ';
     if (!n) return -1;
-    for (i = 0; i + 2 < 16 && n[i]; prev = n[i++]) {
+    while (key[l]) l++;
+    for (i = 0; i + l < 16 && n[i]; prev = n[i++]) {
         if ((prev >= '0' && prev <= '9') || (prev >= 'A' && prev <= 'Z') || (prev >= 'a' && prev <= 'z')) continue;
         if (!name_has(n + i, key)) continue;
-        for (k = i + 2, v = 0; k < 16 && k < i + 5 && n[k] >= '0' && n[k] <= '9'; k++) v = v * 10 + (n[k] - '0');
-        if (k == i + 2 || v > max) continue;
+        for (k = i + l, v = 0; k < 16 && k < i + l + 3 && n[k] >= '0' && n[k] <= '9'; k++) v = v * 10 + (n[k] - '0');
+        if (k == i + l || v > max) continue;
         if (k < 16 && ((n[k] >= '0' && n[k] <= '9') || (n[k] >= 'A' && n[k] <= 'Z') || (n[k] >= 'a' && n[k] <= 'z'))) continue;
         return v;
     }
@@ -189,11 +190,13 @@ static void parse_ur(uint32_t band, urmode_t *m)
         if (i == n && v < 100) { m->kind = 2; m->dst = v; }
         return;
     }
-    if (n >= 3 && u[0] == 'N' && u[1] == 'X') {
-        /* NXDN: "NX202" talk group, "NXPC41280" unit, optional "/r" RAN suffix (default 1) */
-        int ran = 1;
-        i = 2;
-        if (u[2] == 'P' && u[3] == 'C') { m->flco = 3; i = 4; }
+    if (n >= 2 && u[0] == 'N' && (u[1] == 'X' || (u[1] >= '0' && u[1] <= '9'))) {
+        /* NXDN: "NX202" / "N26363" talk group, "NXPC4128" / "NXP41280" unit, optional "/r" RAN suffix, else the memory name's
+           "RANr" ("N26363/26" has no room), else 1 */
+        int ran = name_word(band, "RAN", 63);
+        if (ran < 0) ran = 1;
+        i = u[1] == 'X' ? 2 : 1;
+        if (i == 2 && u[2] == 'P') { m->flco = 3; i = u[3] == 'C' ? 4 : 3; }
         for (; i < n && u[i] >= '0' && u[i] <= '9'; i++, nd++) v = v * 10u + (uint32_t)(u[i] - '0');
         if (!nd || v == 0 || v > 65535u) { m->flco = 0; return; }
         if (i + 2 <= n && u[i] == '/') {
@@ -686,6 +689,7 @@ static void ds_end(void)
 #define BAND_FREQ(b) (*(volatile uint32_t *)(0xC235C1A0u + (b) * 0x28u))   /* current channel RX frequency, Hz */
 void sd_log_line(const char *s, unsigned n);                            /* sdlook.c */
 int sd_dmr_lookup(uint32_t id, const char **call, const char **name);   /* sdlook.c */
+int sd_nxdn_lookup(uint32_t id, const char **call, const char **name);
 static struct { int live, ysf, band, pc; uint32_t src, dst, freq; uint8_t t0[6]; char call[11], dcall[11]; } lh;   /* ysf: 0 DMR, 1 YSF, 2 NXDN, 3 M17 */
 
 static char *put_2(char *p, unsigned v) { *p++ = (char)('0' + v / 10 % 10); *p++ = (char)('0' + v % 10); return p; }
@@ -723,7 +727,7 @@ static void lh_end(void)
     { uint32_t f = lh.freq % 1000000u; int k; for (k = 100000; k; k /= 10) *p++ = (char)('0' + f / (uint32_t)k % 10); }
     *p++ = ',';
     if (!lh.ysf || lh.ysf == 4) { p = put_dec(p, lh.src); sd_dmr_lookup(lh.src, &call, &name); }   /* P25 IDs: DMR IDs */
-    else if (lh.ysf == 2) p = put_dec(p, lh.src);
+    else if (lh.ysf == 2) { p = put_dec(p, lh.src); sd_nxdn_lookup(lh.src, &call, &name); }
     *p++ = ',';
     p = put_txt(p, e, (lh.ysf == 1 || lh.ysf == 3) ? lh.call : (call ? call : "")); *p++ = ',';
     p = put_txt(p, e, name ? name : ""); *p++ = ',';
@@ -887,35 +891,48 @@ static void ysf_msg(const volatile uint8_t *d)
     LAMP_REQUEST(0, 0);
 }
 
+/* current NXDN call (for the SD lookup answer, as dmr_src ...) */
+static uint32_t nx_src, nx_dst;
+static int nx_grp, nx_ran;
+static void nxdn_ds(int band)
+{
+    /* UR as the channel's: "NX202", "NX202/5" (RAN, if not 1), "N26363/6", "NXPC4128", "NXP41280" */
+    char my[12], ur[16], ran[8], a[12], msg[24], *q = put_s(ur, nx_grp ? nx_dst > 9999u && nx_ran != 1 && nx_ran < 10 ? "N" : "NX" : nx_dst > 9999u ? "NXP" : "NXPC"), *p;
+    const char *call = 0, *name = 0, *s;
+    q = put_dec(q, nx_dst);
+    if (nx_grp && nx_ran != 1 && (q - ur) + (nx_ran > 9 ? 3 : 2) <= 8) { *q++ = '/'; q = put_dec(q, (uint32_t)nx_ran); }
+    *q = 0;
+    *put_dec(put_s(ran, "RAN "), (uint32_t)nx_ran) = 0;
+    *put_dec(put_s(a, "TG "), nx_dst) = 0;
+    sd_nxdn_lookup(nx_src, &call, &name);                 /* NXDN.DB: cached, else ui_nxdn_name posts again when it arrives */
+    if (call && call[0]) { for (p = my, s = call; *s && p < my + 8; ) *p++ = *s++; *p = 0; }
+    else *put_dec(my, nx_src) = 0;
+    p = msg;                                              /* "Kimberly (RAN 1)", at most 12 + 9 cut to the line's 20 */
+    if (name && name[0]) { for (s = name; *s && p < msg + 11; ) *p++ = *s++; p = put_s(p, " ("); p = put_s(p, ran); *p++ = ')'; }
+    else p = put_s(p, ran);
+    *p = 0;
+    ds_lines(nx_grp ? a : "Private Call", ran, name);
+    ds_call(band, my, "NXDN", ur, 0, msg);
+}
+
 /* NXDN: src[2] dst[2] (big-endian), group, band, RAN, kind */
 static void nxdn_msg(const volatile uint8_t *d)
 {
-    uint32_t src = ((uint32_t)d[0] << 8) | d[1], dst = ((uint32_t)d[2] << 8) | d[3];
-    int grp = d[4] != 0;
-    if (lh.live && (lh.ysf != 2 || lh.src != src || lh.dst != dst)) call_change();
-    if (!lh.live) lh_start(2, d[5] & 1, src, dst, !grp, 0);
-    {
-        /* UR as the channel's: "NX202", "NX202/5" (RAN, if not 1), "NXPC4128" */
-        char my[8], ur[16], *q = put_s(ur, grp ? "NX" : "NXPC");
-        *put_dec(my, src) = 0;
-        q = put_dec(q, dst);
-        if (grp && d[6] != 1 && (q - ur) + (d[6] > 9 ? 3 : 2) <= 8) { *q++ = '/'; q = put_dec(q, d[6]); }
-        *q = 0;
-        {
-            char msg[8];
-            *put_dec(put_s(msg, "RAN "), d[6]) = 0;
-            {
-                char a[12];
-                *put_dec(put_s(a, "TG "), dst) = 0;
-                ds_lines(grp ? a : "Private Call", msg, 0);
-            }
-            ds_call(d[5] & 1, my, "NXDN", ur, 0, msg);
-        }
-    }
+    nx_src = ((uint32_t)d[0] << 8) | d[1]; nx_dst = ((uint32_t)d[2] << 8) | d[3];
+    nx_grp = d[4] != 0; nx_ran = d[6] & 63;
+    if (lh.live && (lh.ysf != 2 || lh.src != nx_src || lh.dst != nx_dst)) call_change();
+    if (!lh.live) lh_start(2, d[5] & 1, nx_src, nx_dst, !nx_grp, 0);
     call_band = d[5] & 1; call_live = 1;
+    nxdn_ds(call_band);
     call_post();
     DISP_REFRESH();
     LAMP_REQUEST(0, 0);
+}
+
+/* Fs task: NXDN.DB answered for id (as ui_dmr_name) */
+void ui_nxdn_name(uint32_t id)
+{
+    if (id == nx_src) call_do(CALL_NAME, 0);
 }
 
 /* M17 (DSP cmd 0x5F): src[6] dst[6] (base-40, big-endian), band, type hi, type lo, kind (0 LSF, 1 late entry) */
@@ -1389,9 +1406,10 @@ void ui_tg_name(uint32_t id, const char *name)
 static void names_msg(void)                                       /* the current call again, with the names cached now */
 {
     const char *c = 0, *n = 0;
-    if (!ds.live || !call_live || call_band < 0 || ds.kind != (dmr_p25 ? 5 : 1)) return;
-    sd_dmr_lookup(dmr_src, &c, &n);
-    dmr_ds(call_band, c, n);
+    if (!ds.live || !call_live || call_band < 0) return;
+    if (ds.kind == 3) nxdn_ds(call_band);
+    else if (ds.kind == (dmr_p25 ? 5 : 1)) { sd_dmr_lookup(dmr_src, &c, &n); dmr_ds(call_band, c, n); }
+    else return;
     call_post();
     DISP_REFRESH();
 }

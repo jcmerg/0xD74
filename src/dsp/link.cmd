@@ -51,6 +51,7 @@ SECTIONS
     *(.text:xombe__synth_unvoiced_a) *(.text:xombe__synth_unvoiced_b) *(.text:noise_segment) *(.text:round_half_up) *(.text:xombe__harmonic_voicing) *(.text:harm_voicing)
   } > L2FREE
   .l2rodata : { dmr_rx.obj(.const) } > L2FREE
+  .l2snap   : { *(.l2snap) } > L2FREE        /* diagnostic build only (snap.asm) */
   .l2bss    : { *(.l2bss) } > L2FREE, type = NOLOAD, RUN_END(__l2_end)
 
   /* the TX encoder's caller -> callee pairs that run in a loop, side by side: together far below the 32 KB of the

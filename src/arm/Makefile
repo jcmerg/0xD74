@@ -5,7 +5,7 @@ STOCK_FW ?= ../../re/v111/00_FIRMWARE_00200000.bin
 BASE_FW ?= $(STOCK_FW)
 OUT ?= ../../build/fw_callerid.bin
 # firmware version (version.c and the header's version field, VER_PATCHES): up to 9 characters
-VERSION ?= V2.11
+VERSION ?= V2.12
 VERSION_HEX := $(shell printf '%-15.15s' '$(VERSION)' | od -An -tx1 | tr -d ' \n')
 
 # power-on logo: full screen 240x180 (logo.c + tools/boot_logo.py --full). LOGO is boot_logo.py's source
@@ -142,7 +142,7 @@ image: callerid.elf
 	python3 ../../tools/arm_patch.py $(BASE_FW) callerid.elf $(OUT) --ptr c011a058=dmr_dsp_handler:c00c2cc9 $(UI_PATCHES) $(MENU_PATCHES) $(SD_PATCHES) $(VER_PATCHES) $(TRIM_PATCHES) $(ICON_PATCHES) $(DUAL_PATCHES) $(MMDVM_PATCHES) $(STACK_PATCHES) $(DIGI_PATCHES) $(LOGO_PATCH)
 
 clean:
-	rm -f callerid.o ui.o menu.o sdlook.o version.o trim.o walk.o dualdv.o mmdvm.o digi.o modeicon.o pager_tx.o dapnet.o pgst.o pghot.o logo.o callerid.elf \
+	rm -f callerid.o ui.o menu.o sdlook.o version.o trim.o walk.o dualdv.o mmdvm.o digi.o modeicon.o pager_tx.o dapnet.o pgst.o pghot.o pos.o logo.o callerid.elf \
 	    catext.o catext.elf
 .PHONY: image clean
 

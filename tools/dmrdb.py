@@ -2,6 +2,7 @@
 """Build the TH-D74 DMR ID database for the SD card (src/arm/sdlook.c reads it).
 
   dmrdb.py [--csv user.csv] [--out USERS.DB]
+  dmrdb.py --nxdn [--csv nxdn.csv] [--out NXDN.DB]
   dmrdb.py --tg [--json talkgroups.json] [--out TGS.DB]
 
 Source: RadioID.net's public user list (https://radioid.net/static/user.csv, columns
@@ -11,6 +12,8 @@ Format (little-endian):
   header 16 B: "DMRU", u32 count, u32 record size (24), u32 0
   records sorted by id: u32 id, char call[8], char name[12]   (ASCII, space padded)
 Copy it to /KENWOOD/TH-D74/0XD74/USERS.DB on the radio's card.
+
+--nxdn: the same from RadioID.net's NXDN list (https://radioid.net/static/nxdn.csv) -> NXDN.DB, header "DMRN".
 
 --tg: BrandMeister talkgroup names (https://api.brandmeister.network/v2/talkgroup, a JSON object
 {"91": "Worldwide", ...}) -> TGS.DB: header "DMRT", records u32 id + char name[20]; copy to
@@ -24,6 +27,7 @@ import sys
 import urllib.request
 
 URL = 'https://radioid.net/static/user.csv'
+NXDN_URL = 'https://radioid.net/static/nxdn.csv'
 TG_URL = 'https://api.brandmeister.network/v2/talkgroup'
 REC = struct.Struct('<I8s12s')
 
@@ -60,26 +64,27 @@ def build_tg(a):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--csv', help='local copy of user.csv (default: download)')
+    ap.add_argument('--csv', help='local copy of user.csv or nxdn.csv (default: download)')
+    ap.add_argument('--nxdn', action='store_true', help='build NXDN.DB (NXDN IDs) instead')
     ap.add_argument('--tg', action='store_true', help='build TGS.DB (BrandMeister talkgroup names) instead')
     ap.add_argument('--json', help='local copy of the BrandMeister talkgroup JSON (default: download)')
     ap.add_argument('--out')
     a = ap.parse_args()
     if a.tg:
         return build_tg(a)
-    a.out = a.out or 'USERS.DB'
-    text = open(a.csv, encoding='utf-8', errors='replace').read() if a.csv else fetch(URL)
+    a.out = a.out or ('NXDN.DB' if a.nxdn else 'USERS.DB')
+    text = open(a.csv, encoding='utf-8', errors='replace').read() if a.csv else fetch(NXDN_URL if a.nxdn else URL)
     recs = {}
     for row in csv.DictReader(io.StringIO(text)):
         try:
             rid = int(row['RADIO_ID'])
         except (KeyError, ValueError):
             continue
-        if 0 < rid <= 0xFFFFFF:
+        if 0 < rid <= (0xFFFF if a.nxdn else 0xFFFFFF):
             recs[rid] = (row.get('CALLSIGN', ''), row.get('FIRST_NAME', ''))
     ids = sorted(recs)
     with open(a.out, 'wb') as f:
-        f.write(b'DMRU' + struct.pack('<III', len(ids), REC.size, 0))
+        f.write((b'DMRN' if a.nxdn else b'DMRU') + struct.pack('<III', len(ids), REC.size, 0))
         for i in ids:
             call, name = recs[i]
             f.write(REC.pack(i, ascii_field(call.upper(), 8), ascii_field(name, 12)))

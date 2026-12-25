@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a patched TH-D74 DSP image (DATA_00E0) from a linked tic6x ELF.
 
-  dsp_patch.py <stock_dsp.bin> <patch.elf> <out.bin> [--callp SITE=TARGET ...]
+  dsp_patch.py <stock_dsp.bin> <patch.elf> <out.bin> [--callp SITE=TARGET ...] [--entry SYMBOL]
 
 - Every allocatable ELF section is copied into the image at the file offset
   corresponding to its run address (L2 0x118xxxxx -> file 0x0xxxxx,
@@ -9,6 +9,8 @@
   Refuses to overwrite non-zero stock bytes (patches must go into free space).
 - --callp SITE=TARGET re-encodes an existing CALLP at SITE (must decode as
   CALLP) so it calls TARGET (symbol name from the ELF, or hex address).
+- --entry SYMBOL (diagnostic build, src/dsp/snap.asm) replaces the first two instructions of the DSP's start-up
+  code (0x11800000: MVK 0,B0 / MVC B0,IER) by B SYMBOL / NOP 5; the target executes them.
 - Checks each re-encoded CALLP by decoding it again and prints site -> target.
 Reads the ELF itself (32-bit little-endian, as TI's lnk6x writes it): no binutils needed.
 """
@@ -93,6 +95,12 @@ def main():
             struct.pack_into('<I', img, fo, nw)
             sites.append(site)
             print(f'callp @ {site:#010x}: {w:#010x} -> {nw:#010x} (-> {tgt:#x})')
+        elif a == '--entry':
+            site, tgt = 0x11800000, syms[args[i + 1]]
+            if struct.unpack_from('<II', img, file_off(site)) != (0x0000A35A, 0x020003A2):
+                raise SystemExit('the start-up code is not the stock one')
+            struct.pack_into('<II', img, file_off(site), ((tgt - site) >> 2 & 0x1FFFFF) << 7 | 0x12, 0x00008000)
+            print(f'entry @ {site:#010x} -> {tgt:#x}')
     open(outp, 'wb').write(img)
     # check: each patched word decodes as a CALLP to its target again
     for site in sites:

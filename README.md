@@ -78,7 +78,7 @@ Also included:
   selects the mode.
 - **UR-field transmit targets.** Type `TG91`, `YSF`, `NX10`, `M17ECHO` or `P2510` as the UR call in DV mode.
 - **Menu items** for DMR ID, DMR color code, NXDN ID, Pager RIC, Digital TX Trim, MMDVM and P25 NAC
-  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.11, also shown as "Current Version" in
+  (Configuration → System 992–998), and Voice AGC, DMR RX filter, DMR OVCM, YSF TX and YSF/M17 Position (Digital Audio 650–654), and Pager TX Rate, Pager TX Call, Pager RX and Pager Clock (Pager 660–663), Rubric 1–10 (Rubrics 670–679). Menu 991 shows the 0xD74 version (V2.12, also shown as "Current Version" in
   programming mode), while CAT `FV` still reports V1.11 so Kenwood's software keeps working.
 - **Pager messages** in the stock APRS message list, with pop-up and beep; **pages sent** from the same screen;
   DAPNET **Skyper rubrics** and the **DAPNET clock**.
@@ -398,7 +398,9 @@ our mode targets (for example `TG91`) listens for that mode instead.
 | `PC9990`, `P3100000` | DMR private call (9990 = BrandMeister parrot) |
 | `YSF`, `YSF12` | YSF, DG-ID 0 / 12, in DN or VW (menu 653); source = your D-STAR MY callsign |
 | `NX202`, `NX202/5` | NXDN talk group 202 (RAN 1 by default, here 5) |
-| `NXPC41280` | NXDN unit call |
+| `N26363/6` | the same; `N` for `NX` makes room for a long talk group with a RAN |
+| `NX26363`, memory name `ECHO RAN26` | a two-digit RAN that still does not fit: a word in the name |
+| `NXPC4128`, `NXP41280` | NXDN unit call |
 | `M17ECHO`, `M17672E` | M17 to the gateway echo / reflector M17-672 E. A bare `M17` never transmits. |
 | `P2510` | P25 group call to talkgroup 10 (shown as `P25 TG10`; TG 10 = the gateway's parrot); source = your DMR ID |
 | `U3100000` | P25 unit call to ID 3100000 (shown as `P25 U3100000`) |
@@ -582,9 +584,9 @@ with the browser's Web Serial; Firefox, Safari and phones have none, and there i
 | Settings | Every menu setting by its menu number, with the radio's own choices, 0xD74's included |
 
 **Names for the SD card.** This button needs no codeplug. It downloads BrandMeister's talkgroup names, turns RadioID.net's
-`user.csv` into the radio's format, and copies both to the microSD card: set menu 980 to **Mass Storage** and connect USB,
-or put the card into the computer. Choose the card or drag its icon onto the page. RadioID.net does not let other web pages load its list, so you download that file with
-the link and choose it. NXDN IDs have no list on the radio yet.
+`user.csv` (DMR and P25) and `nxdn.csv` (NXDN) into the radio's format, and copies them to the microSD card: set menu 980 to **Mass Storage** and connect USB,
+or put the card into the computer. Choose the card or drag its icon onto the page. RadioID.net does not let other web pages load its lists, so you download those files with
+the links and choose them.
 
 **What it does to your radio.** It writes through the radio's own PC programming mode. Before writing it saves a backup
 of what it read: the browser keeps the last 10 (button **Backups**, where each can be downloaded or deleted). It writes only the bytes you changed, and only if the radio still holds what was read there.
@@ -649,9 +651,10 @@ tested by the host tests (`src/test/digi_test.c`), not yet on the air.
 
 Files live in `/KENWOOD/TH-D74/0XD74/` on the radio's microSD (before 12/2026 `/KENWOOD/TH-D74/DMR/`; the databases
 are still found there, new logs go to `0XD74`):
-- `USERS.DB`: DMR ID → callsign/name, from RadioID.net's public list;
-- `TGS.DB`: talkgroup names, from BrandMeister. The [codeplug editor](#codeplug-editor) makes both and copies them to the
-  card: button **Names for the SD card**. (On the command line: `tools/dmrdb.py` and `tools/dmrdb.py --tg`);
+- `USERS.DB`: DMR ID → callsign/name, from RadioID.net's public list (also for P25);
+- `NXDN.DB`: the same for NXDN IDs;
+- `TGS.DB`: talkgroup names, from BrandMeister. The [codeplug editor](#codeplug-editor) makes all three and copies them to the
+  card: button **Names for the SD card**. (On the command line: `tools/dmrdb.py`, with `--nxdn` or `--tg` for the other two);
 - `LASTHEARD.CSV` and `PAGES.CSV`: written by the radio;
 - `RUBRICS.TXT`: the DAPNET rubric names heard, written and read by the radio;
 - `CRASH.LOG`: only with a crash-log build (`make CRASHLOG=1`): what ran before each reset.
@@ -815,7 +818,7 @@ programming mode, with a power-cycle in between. The order doesn't matter.
    make flash-arm PORT=/dev/cu.usbmodemXXXX
    ```
 4. Turn the radio off, then **on normally**. You should see the 0xD74 power-on logo, and
-   **Menu → Configuration → System → 991 Version** should show **V2.11**.
+   **Menu → Configuration → System → 991 Version** should show **V2.12**.
 
 Notes:
 - **The bootloader is never touched.** The flasher refuses to write below flash `0x00200000`. Whatever goes wrong
@@ -828,7 +831,7 @@ Notes:
   .venv/bin/python tools/thd74flash.py flashseg --port … --segment DATA_00E0 --image re/v111/02_DATA_00E0_00e00000.bin --execute
   .venv/bin/python tools/thd74flash.py flashstock --port … --firmware re/v111/00_FIRMWARE_00200000.bin --execute
   ```
-- **The version in programming mode** shows 0xD74's version (V2.11). CAT `FV` keeps answering V1.11, so
+- **The version in programming mode** shows 0xD74's version (V2.12). CAT `FV` keeps answering V1.11, so
   Kenwood's PC programming software still recognises the radio.
 
 ## Troubleshooting
@@ -846,7 +849,7 @@ Notes:
 | Two memories suddenly hold the same channel | [F] then [MR] stores the current channel into another memory. Press [MR] alone to recall one. |
 | Hear noise on a digital channel | Another mode is on the frequency. Stock audio is muted only while a digital-only channel hears a signal we do not decode. |
 | Pager messages do not pop up | Menu 995 Pager RIC must match the page's RIC (0 = show every page). |
-| Talkgroup or caller names missing | `USERS.DB` / `TGS.DB` in `/KENWOOD/TH-D74/0XD74/` on the microSD (codeplug editor: **Names for the SD card**). |
+| Talkgroup or caller names missing | `USERS.DB` / `NXDN.DB` / `TGS.DB` in `/KENWOOD/TH-D74/0XD74/` on the microSD (codeplug editor: **Names for the SD card**). |
 
 ## Repository layout
 

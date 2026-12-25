@@ -13,10 +13,9 @@ d74_hook:
         mvkl    .S1     d74_old_sp, A1
         mvkh    .S1     d74_old_sp, A1
         stw     .D1T2   B15, *A1                ; save firmware SP
-        mvkl    .S2     d74_stack_top, B15
-        mvkh    .S2     d74_stack_top, B15
-        nop     1
-        addk    .S2     -16, B15                ; frame: [SP+4]=B3, [SP+8]=A4
+        mvkl    .S2     d74_stack_top - 16, B5  ; not into B15 directly: an interrupt between the two
+        mvkh    .S2     d74_stack_top - 16, B5  ; would push on half an address
+        mv      .L2     B5, B15                 ; frame: [SP+4]=B3, [SP+8]=A4
         stw     .D2T2   B3, *+B15(4)
         stw     .D2T1   A4, *+B15(8)
         callp   .S2     d74_process, B3         ; A4 = ring, B4 = src  ->  A4 = out
@@ -41,10 +40,9 @@ d74_txmod:
         mvkl    .S1     d74_tx_old_sp, A1
         mvkh    .S1     d74_tx_old_sp, A1
         stw     .D1T2   B15, *A1
-        mvkl    .S2     d74_txstack_top, B15
-        mvkh    .S2     d74_txstack_top, B15
-        nop     1
-        addk    .S2     -16, B15
+        mvkl    .S2     d74_txstack_top - 16, B5  ; not into B15 directly: an interrupt between the two
+        mvkh    .S2     d74_txstack_top - 16, B5  ; would push on half an address
+        mv      .L2     B5, B15                 ; frame: [SP+4]=B3
         stw     .D2T2   B3, *+B15(4)
         mvkl    .S2     d74_txmod_c, B5         ; C code lives in DDR: out of CALLP range
         mvkh    .S2     d74_txmod_c, B5
@@ -68,10 +66,9 @@ d74_txmod_dv:
         mvkl    .S1     d74_tx_old_sp, A1
         mvkh    .S1     d74_tx_old_sp, A1
         stw     .D1T2   B15, *A1
-        mvkl    .S2     d74_txstack_top, B15
-        mvkh    .S2     d74_txstack_top, B15
-        nop     1
-        addk    .S2     -16, B15
+        mvkl    .S2     d74_txstack_top - 16, B5  ; not into B15 directly: an interrupt between the two
+        mvkh    .S2     d74_txstack_top - 16, B5  ; would push on half an address
+        mv      .L2     B5, B15                 ; frame: [SP+4]=B3
         stw     .D2T2   B3, *+B15(4)
         mvkl    .S2     d74_txmod_dv_c, B5         ; C code lives in DDR: out of CALLP range
         mvkh    .S2     d74_txmod_dv_c, B5

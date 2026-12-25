@@ -49,8 +49,11 @@ src/test/pocsag_tx_test
 src/test/pager_addr_test
 src/test/trim_test
 src/test/pos_test
+src/test/dsp_kick_test
 src/test/dapnet_test
 src/test/rubric_sd_test
+src/test/names_sd_test
+src/test/names_db/
 src/test/pgst_gen
 src/test/pgst_test
 src/test/xe_test

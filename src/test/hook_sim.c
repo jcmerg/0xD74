@@ -146,6 +146,11 @@ int main(int argc, char **argv)
             d74_txmod_c(NULL, tx, NULL, 0);
             if (fmf) fwrite(tx, 2, 24, fmf);
         }
+        if (getenv("SIM_SLEEP")) {                      /* battery saver asleep from block n for m blocks */
+            extern int sim_asleep; long a = 0, m = 0;
+            sscanf(getenv("SIM_SLEEP"), "%ld,%ld", &a, &m);
+            sim_asleep = nb >= a && nb < a + m;
+        }
         nb++;
         for (int i = 0; i < 24; i++) {
             ch[band][i] = -((int32_t)blk[i] << 16);   /* internal channel is inverted vs Detect */

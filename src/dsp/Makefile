@@ -48,7 +48,7 @@ image: $(ELF)
 	$(PY) $(ROOT)/tools/dsp_patch.py $(STOCK) $(ELF) $(IMAGE) \
 	    --callp 11804c54=d74_hook --callp 1180b790=d74_hook --callp 11814ec0=d74_txpack --callp 1180bb34=dstar_dec_a \
 	    --callp 118115cc=hr_hdr_w --callp 11800498=hr_end_w --callp 11801880=hr_loss_w \
-	    --callp 1180481c=af_gate_a --callp 11804858=af_gate_b $(TXCALLP)
+	    --callp 1180481c=af_gate_a --callp 11804858=af_gate_b $(TXCALLP) $(if $(findstring DSPSNAP,$(EXTRA)),--entry d74_snap)
 
 clean:
 	rm -rf build build.log build.extra

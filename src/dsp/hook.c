@@ -1959,6 +1959,16 @@ static int rx_heavy(uint32_t cyc)
     return 1;
 }
 
+/* Battery saver: the stock DSP's copy of the ARM's request (handler of message 00 10). The ARM divides the clock of
+   both cores by 6 only after this is 1 and is back at full speed before it is 0 again: 25k cycles per block instead
+   of 150k, less than our receivers take in some blocks (39k measured, 2026-12-25). The receiver is off then anyway. */
+#ifdef HOST
+int sim_asleep;
+#define DSP_ASLEEP() sim_asleep
+#else
+#define DSP_ASLEEP() (*(volatile const uint8_t *)0x118207F4u == 1u)
+#endif
+
 int16_t *d74_process(void *ring, int16_t *src)
 {
     uint32_t t0, dt;
@@ -1976,7 +1986,7 @@ int16_t *d74_process(void *ring, int16_t *src)
     if (!inited) init_all();
     m17b = m17_call_update();                         /* (also runs the MMDVM terminal host-frame stage, trm_tick;
                                                          the bands do not yield to it yet, see cyc_max) */
-    hold = m17_tx_hold();
+    hold = m17_tx_hold() || DSP_ASLEEP();             /* band_restart when it ends */
     t0 = read_tsc();
 #ifdef DBG_PROF
     PROF_ACC(3, t0 - prof_entry);
@@ -2013,7 +2023,7 @@ int16_t *d74_process(void *ring, int16_t *src)
         b = i == 0 ? first : 1 - first;
         r = rxs[b];
         r->busy = 0;
-        if ((idle_run[b] >= IDLE_BLOCKS && owner != b) || hold                /* squelched / off, our M17 TX on air, */
+        if ((idle_run[b] >= IDLE_BLOCKS && owner != b) || hold                /* squelched / off, our M17 TX on air, asleep */
             || (!WANT_FE(b) && !WANT_NXDN(b) && !WANT_PG(b))) {                /* or nothing of ours on this channel */
             skipping[b] = 1; n_skipped[b]++;
             pres[b] = (blocks - last_sync[b]) < HOLD_BLOCKS && nsync_seen[b] != 0;

@@ -37,6 +37,7 @@ int rubric_cache_put(int r, const char *n, int file) { int c = 0; if (!file || !
     if (!file) heard[r] = 1; return c; }
 void ui_dmr_name(uint32_t i, const char *c, const char *n) { (void)i; (void)c; (void)n; }
 void ui_tg_name(uint32_t i, const char *n) { (void)i; (void)n; }
+void ui_nxdn_name(uint32_t i) { (void)i; }
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
 static void run(int n) { while (n--) { sd_rubric_tick(); if (sent) { void *m = sent; sent = 0; fs_hook(m); free(m); } } }

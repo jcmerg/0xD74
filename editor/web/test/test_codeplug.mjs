@@ -91,14 +91,14 @@ int main(void) { char l[64]; urmode_t m;
   const cases = [];
   for (const u of ['CQCQCQ', '', 'T', 'P', 'U', 'TG', 'TG0', 'TG91', 'T91/1', 'TG91/3', 'PC9990', 'P2510', 'P2570000',
     'PC2510', 'P25', 'U123', 'UA1', 'YSF', 'YSF99', 'YSF100', 'YSFX', 'NX', 'NX202', 'NX202/5', 'NX202/64',
-    'NXPC412', 'NX70000', 'NX5/', 'M17', 'M17ECHO', 'M17672E', '/91', 'TG91/', 'T9999999', 'PC', 'NX1/007']) {
+    'NXPC412', 'NX70000', 'NX5/', 'M17', 'M17ECHO', 'M17672E', '/91', 'TG91/', 'T9999999', 'PC', 'NX1/007', 'NX26363', 'NX26363/', 'NXP41280', 'NXP412/3', 'NXPX1', 'N26363/6', 'N202', 'N0', 'N0CALL', 'N26363/', 'N1/64', 'NP412', 'N']) {
     for (const n of ['', 'CC7', 'RPT CC12 TS1', 'ts1 cc0', 'CC16 CC3', 'CC7B', 'XCC7', 'A-CC03-TS01', 'CC1234', 'ABCDEFGHIJKLCC99',
-      'TS1', 'TS2', 'CC', 'CC CC5', 'ABCDEFGHIJKL CC9', 'ABCDEFGHIJKLM CC'.slice(0, 16), 'TS001', 'CC015']) cases.push([u, n]);
+      'TS1', 'TS2', 'CC', 'CC CC5', 'ABCDEFGHIJKL CC9', 'ABCDEFGHIJKLM CC'.slice(0, 16), 'TS001', 'CC015', 'RAN26', 'ECHO RAN26', 'ran06 X', 'RAN64', 'RAN64 RAN5', 'XRAN5', 'RAN', 'ABCDEFGHIJK RAN9', 'ABCDEFGHIJKL RAN', 'RAN1234', 'CC7 RAN12']) cases.push([u, n]);
   }
   const r = rng(74), al = 'TGPCUNXYSFM17 290/5A';
   for (let k = 0; k < 60000; k++) {
     const u = Array.from({ length: r.int(0, 8) }, () => r.choice(al)).join('').trimEnd();
-    const n = Array.from({ length: r.int(0, 16) }, () => r.choice('CTSct 0123-A')).join('').trimEnd();
+    const n = Array.from({ length: r.int(0, 16) }, () => r.choice([...'CTSct 0123-A', 'RAN', 'ran'])).join('').slice(0, 16).trimEnd();
     cases.push([u, n]);
   }
   const t = mkdtempSync(join(tmpdir(), 'od74-'));
@@ -133,6 +133,10 @@ test('edit', () => {
   c = one({ mode: 'DMR', name: 'TS1 CC3 RPT', target: 91, slot: 2, cc: 7 })[1]; assert.deepEqual([c.name, c.slot, c.cc], ['CC7 RPT', 2, 7]);
   assert.equal(one({ mode: 'DMR', name: 'RPT CC3', target: 91, cc: '' })[1].name, 'RPT');
   assert.ok(one({ mode: 'NXDN', name: 'N', target: 202, ran: 5 })[1].ur === 'NX202/5' && one({ mode: 'P25', name: 'P', target: 10 })[1].ur === 'P2510');
+  c = one({ mode: 'NXDN', name: 'A', target: 26363, ran: 6 })[1]; assert.deepEqual([c.name, c.ur, c.ran], ['A', 'N26363/6', 6]);
+  c = one({ mode: 'NXDN', name: 'ECHO', target: 26363, ran: 26 })[1]; assert.deepEqual([c.name, c.ur, c.ran], ['ECHO RAN26', 'NX26363', 26]);
+  c = one({ mode: 'NXDN', name: 'ECHO RAN26', target: 26363, ran: 1 })[1]; assert.deepEqual([c.name, c.ur, c.ran], ['ECHO', 'NX26363', 1]);
+  c = one({ mode: 'NXDN', name: 'A', target: 65535, private: true, ran: 63 })[1]; assert.deepEqual([c.name, c.ur, c.ran, c.private], ['A RAN63', 'NXP65535', 63, true]);
   assert.ok(one({ mode: 'YSF', name: 'Y', dgid: 12 })[1].dgid === 12 && one({ mode: 'M17', name: 'M', target: 'echo' })[1].target === 'ECHO');
   for (const u of ['       U', 'REF001CL', '/N0CALL', 'CQCQCQ']) assert.equal(one({ mode: 'D-STAR', name: 'D', ur: u })[1].ur, u);
   [d, c] = one({ mode: 'D-STAR', name: 'D', ur: 'CQCQCQ', path: 'repeater', rpt1: 'n0call b', rpt2: 'N0CALL G' });
@@ -150,7 +154,7 @@ test('edit', () => {
   for (const bad of [{ mode: 'DMR', name: 'A', target: 91, cc: 16 }, { mode: 'DMR', name: 'A', target: 0 }, { mode: 'DMR', name: 'A', target: 'x' },
     { mode: 'DMR', name: 'A', target: 2512345, private: true }, { mode: 'DMR', name: 'ABCDEFGHIJKLMNOP', target: 91, cc: 7 },
     { mode: 'D-STAR', name: 'A', ur: 'TG91' }, { mode: 'FM', name: '' }, { mode: 'FM', name: 'A', freq: '999' },
-    { mode: 'FM', name: 'A', freq: '146.5203' }, { mode: 'FM', name: '\u00e9' }, { mode: 'NXDN', name: 'A', target: 65535, private: true, ran: 63 },
+    { mode: 'FM', name: 'A', freq: '146.5203' }, { mode: 'FM', name: '\u00e9' }, { mode: 'NXDN', name: 'ABCDEFGHIJKLM', target: 26363, ran: 26 },
     { mode: 'FM', name: 'A', tone: 'Tone 1.0' }, { mode: 'M17', name: 'A', target: 'TOOLONG' }, { mode: 'X', name: 'A' }, { mode: 'FM', name: 'A', offset: '0' }]) {
     raises(() => one(bad), JSON.stringify(bad));
   }
@@ -164,8 +168,8 @@ test('edit random', () => {
   let ok = 0;
   for (let k = 0; k < 4000; k++) {
     const mode = r.choice(['DMR', 'DMR', 'P25', 'NXDN', 'YSF', 'M17']), pr = r.random() < .4;
-    const s = { mode, name: r.choice(['RPT', 'CITY CC3', 'A TS1', 'HILL CC5 TS2', 'LONGER NAME']), freq: '438.725', private: pr,
-      target: mode === 'M17' ? r.choice('AB12') : r.int(1, 10 ** r.int(1, ['P25', 'NXDN'].includes(mode) ? 4 : 7)),
+    const s = { mode, name: r.choice(['RPT', 'CITY CC3', 'A TS1', 'HILL CC5 TS2', 'LONGER NAME', 'R RAN7']), freq: '438.725', private: pr,
+      target: mode === 'M17' ? r.choice('AB12') : mode === 'NXDN' && r.random() < .5 ? r.int(10000, 65535) : r.int(1, 10 ** r.int(1, ['P25', 'NXDN'].includes(mode) ? 4 : 7)),
       slot: r.int(1, 2), cc: r.choice([null, 0, 1, 9, 15]), ran: r.int(0, 63), dgid: r.int(0, 99), n: 0 };
     const n = r.int(0, 999);
     let c;

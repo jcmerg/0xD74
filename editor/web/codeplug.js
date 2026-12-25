@@ -254,10 +254,10 @@ export function parse_ur(ur, name = '') {
     if (/^[0-9]*$/.test(ur.slice(3)) && Number(ur.slice(3) || 0) < 100) return { mode: 'YSF', dgid: Number(ur.slice(3) || 0) };
     return dstar;
   }
-  if (ur.length >= 3 && ur.startsWith('NX')) {
-    const m = /^NX(PC)?([0-9]+)(?:\/([0-9]+))?$/.exec(ur);
-    if (m && 1 <= Number(m[2]) && Number(m[2]) <= 65535 && Number(m[3] || 1) <= 63)
-      return { mode: 'NXDN', private: !!m[1], target: String(Number(m[2])), ran: Number(m[3] || 1) };
+  if (/^N[X0-9]/.test(ur)) {
+    const m = /^N(?:X(PC?)?)?([0-9]+)(?:\/([0-9]+))?$/.exec(ur), ran = m?.[3] ? Number(m[3]) : name_word(name, 'RAN', 63) ?? 1;
+    if (m && 1 <= Number(m[2]) && Number(m[2]) <= 65535 && ran <= 63)
+      return { mode: 'NXDN', private: !!m[1], target: String(Number(m[2])), ran };
     return dstar;
   }
   const m = /^(TG?|PC?)([0-9]+)(?:\/([12]))?$/.exec(ur);
@@ -369,7 +369,7 @@ export function decode(img) {
 
 // ---------------------------------------------------------------- editing
 
-/** the memory name with its CC / TS word set to value (null: removed); keeps its place in the name */
+/** the memory name with its CC / TS / RAN word set to value (null: removed); keeps its place in the name */
 export function set_word(name, key, value) {
   const nw = value === null || value === undefined ? '' : `${key}${value}`;
   let out;
@@ -415,7 +415,10 @@ export function make_ur(s, name) {
   if (mode === 'NXDN') {
     const dst = number(get(s, 'target'), priv ? 'Unit ID' : 'Talkgroup', 1, 65535);
     const ran = number(get(s, 'ran', 1), 'RAN', 0, 63);
-    return [(priv ? 'NXPC' : 'NX') + dst + (ran !== 1 ? `/${ran}` : ''), name];
+    const forms = (priv ? ['NXPC', 'NXP'] : ['NX', 'N']).map(p => p + dst), bare = set_word(name, 'RAN', null);
+    const tries = forms.map(f => [f + (ran !== 1 ? `/${ran}` : ''), bare]);
+    if (ran !== 1) tries.push(...forms.map(f => [f, set_word(name, 'RAN', ran)]));   // no room in the UR call: the RAN goes into the name
+    return tries.find(t => t[0].length <= 8);
   }
   if (mode === 'YSF') {
     const d = get(s, 'dgid');

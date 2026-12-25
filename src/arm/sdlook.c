@@ -3,13 +3,14 @@
  * all in /KENWOOD/TH-D74/0XD74 (until 12/2026 /KENWOOD/TH-D74/DMR: the databases are still found there):
  *  - DMR ID -> callsign / first name   USERS.DB       (tools/dmrdb.py)
  *  - talkgroup -> name                  TGS.DB         (tools/dmrdb.py --tg)
+ *  - NXDN ID -> callsign / first name   NXDN.DB        (tools/dmrdb.py --nxdn)
  *  - last-heard log (CSV, appended)     LASTHEARD.CSV
  *  - received pager messages (CSV)      PAGES.CSV
  *  - DAPNET rubric names (text)       RUBRICS.TXT
  *  - crash log (text, CRASHLOG builds)  CRASH.LOG
  *
- * Databases: 16-byte header (magic "DMRU" / "DMRT", u32 count, u32 record size 24, u32 0), then records sorted by
- * id: u32 id + 20 bytes of text (USERS: call[8] name[12]; TGS: name[20]), ASCII, space padded.
+ * Databases: 16-byte header (magic "DMRU" / "DMRT" / "DMRN", u32 count, u32 record size 24, u32 0), then records sorted by
+ * id: u32 id + 20 bytes of text (USERS, NXDN: call[8] name[12]; TGS: name[20]), ASCII, space padded.
  *
  * The callers run in the DSP-message task (caller ID) and the UI task (UR line); only the Fs task (0x12) touches
  * the card in stock firmware, so every job is a message to it: our hook on its dispatcher call (bl @ 0xC01644B8 ->
@@ -44,9 +45,10 @@ int msg_put(uint32_t dest, void *b);                                          /*
 #define EV_RB_SAVE  0x01208006u
 
 static const char dir_path[] = "/KENWOOD/TH-D74/0XD74";
-static const char *const db_path[2] = { "/KENWOOD/TH-D74/0XD74/USERS.DB", "/KENWOOD/TH-D74/0XD74/TGS.DB" };
+enum { DB_DMR, DB_TG, DB_NXDN, DB_N };                   /* lookup kinds */
+static const char *const db_path[DB_N] = { "/KENWOOD/TH-D74/0XD74/USERS.DB", "/KENWOOD/TH-D74/0XD74/TGS.DB", "/KENWOOD/TH-D74/0XD74/NXDN.DB" };
 static const char *const db_old[2] = { "/KENWOOD/TH-D74/DMR/USERS.DB", "/KENWOOD/TH-D74/DMR/TGS.DB" };   /* before 12/2026 */
-static const char db_magic[2] = { 'U', 'T' };
+static const char db_magic[DB_N] = { 'U', 'T', 'N' };
 static const char log_path[] = "/KENWOOD/TH-D74/0XD74/LASTHEARD.CSV";
 static const char log_head[] = "time,mode,freq_mhz,src_id,callsign,name,dst_type,dst,seconds\r\n";
 static const char pg_path[] = "/KENWOOD/TH-D74/0XD74/PAGES.CSV";
@@ -66,10 +68,11 @@ typedef struct { msg_hdr_t h; char text[APPEND_MAX]; } append_msg_t;
 typedef struct { uint32_t id; uint8_t kind, state; char a[9], b[21]; } entry_t;   /* state 1 found, 2 not found */
 static entry_t cache[NCACHE];
 static unsigned cache_next;
-static uint32_t pending_id[2];
+static uint32_t pending_id[DB_N];
 
 void ui_dmr_name(uint32_t id, const char *call, const char *name);        /* ui.c */
 void ui_tg_name(uint32_t id, const char *name);
+void ui_nxdn_name(uint32_t id);
 
 static void trim_copy(char *d, const uint8_t *s, int n)
 {
@@ -97,7 +100,7 @@ static int db_search(int kind, uint32_t id, uint8_t rec[24])
     if (SD_STATE != 2) return -1;
     SD_POWER(1);
     fd = FS_OPEN(db_path[kind], 0, 0);
-    if (fd < 0) fd = FS_OPEN(db_old[kind], 0, 0);
+    if (fd < 0 && kind < DB_NXDN) fd = FS_OPEN(db_old[kind], 0, 0);
     if (fd >= 0) {
         if (FS_READ(fd, h, 16) == 16 && h[0] == 'D' && h[1] == 'M' && h[2] == 'R' && h[3] == db_magic[kind] && h[8] == 24) {
             hi = (uint32_t)h[4] | (uint32_t)h[5] << 8 | (uint32_t)h[6] << 16 | (uint32_t)h[7] << 24;
@@ -127,11 +130,11 @@ static void do_lookup(uint32_t id, int kind)
     e->state = 0;
     e->id = id; e->kind = (uint8_t)kind;
     e->a[0] = 0; e->b[0] = 0;
-    if (r && kind == 0) { trim_copy(e->a, rec + 4, 8); trim_copy(e->b, rec + 12, 12); }
-    if (r && kind == 1) trim_copy(e->b, rec + 4, 20);
+    if (r && kind != DB_TG) { trim_copy(e->a, rec + 4, 8); trim_copy(e->b, rec + 12, 12); }
+    if (r && kind == DB_TG) trim_copy(e->b, rec + 4, 20);
     e->state = r ? 1 : 2;
     if (!r) return;
-    if (kind == 0) ui_dmr_name(id, e->a, e->b); else ui_tg_name(id, e->b);
+    if (kind == DB_DMR) ui_dmr_name(id, e->a, e->b); else if (kind == DB_TG) ui_tg_name(id, e->b); else ui_nxdn_name(id);
 }
 
 static void do_append(const char *dir, const char *path, const char *head, unsigned head_n, const char *text, unsigned n)
@@ -263,7 +266,7 @@ static void rubrics_save(void)
 void fs_hook(void *m)
 {
     msg_hdr_t *h = (msg_hdr_t *)m;
-    if (h->ev == EV_LOOKUP) { lookup_msg_t *q = (lookup_msg_t *)m; do_lookup(q->id, q->kind & 1); return; }
+    if (h->ev == EV_LOOKUP) { lookup_msg_t *q = (lookup_msg_t *)m; if (q->kind < DB_N) do_lookup(q->id, (int)q->kind); return; }
     if (h->ev == EV_RB_LOAD) { rubrics_load(); return; }
     if (h->ev == EV_RB_SAVE) { rubrics_save(); return; }
     if (h->ev == EV_APPEND || h->ev == EV_APPEND_PG || h->ev == EV_APPEND_CR) {
@@ -328,7 +331,7 @@ void sd_rubric_heard(int changed)
     sd_rubric_tick();
 }
 
-/* cached answer now (returns 1), or ask the Fs task (the answer arrives via ui_dmr_name / ui_tg_name) */
+/* cached answer now (returns 1), or ask the Fs task (the answer arrives via ui_dmr_name / ui_tg_name / ui_nxdn_name) */
 static int lookup(int kind, uint32_t id, const char **a, const char **b)
 {
     entry_t *e = cache_find(kind, id);
@@ -347,8 +350,9 @@ static int lookup(int kind, uint32_t id, const char **a, const char **b)
     if (!msg_send(q)) pending_id[kind] = 0;
     return 0;
 }
-int sd_dmr_lookup(uint32_t id, const char **call, const char **name) { return lookup(0, id, call, name); }
-int sd_tg_lookup(uint32_t id, const char **name) { return lookup(1, id, 0, name); }
+int sd_dmr_lookup(uint32_t id, const char **call, const char **name) { return lookup(DB_DMR, id, call, name); }
+int sd_tg_lookup(uint32_t id, const char **name) { return lookup(DB_TG, id, 0, name); }
+int sd_nxdn_lookup(uint32_t id, const char **call, const char **name) { return lookup(DB_NXDN, id, call, name); }
 
 /* queue one line for LASTHEARD.CSV / PAGES.CSV */
 static void log_line(uint32_t ev, const char *s, unsigned n)

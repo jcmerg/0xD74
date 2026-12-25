@@ -3,6 +3,25 @@
 Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
 you update: see [Flash](README.md#flash).
 
+## V2.12 (2026-12-25)
+
+### Added
+- **NXDN calls show the caller's callsign and first name,** in the call display, the RX history and `LASTHEARD.CSV`, from
+  a new list on the SD card, `NXDN.DB` (RadioID.net's NXDN IDs). Without the list or an entry the ID is shown as before.
+- **Codeplug editor, Names for the SD card:** it also takes RadioID.net's `nxdn.csv`. On the command line:
+  `tools/dmrdb.py --nxdn`.
+- **NXDN talk groups with five digits and a RAN:** `N` works for `NX`, so `N26363/6` fits in the UR call. For a two-digit RAN
+  a word like `RAN26` in the memory name sets it, as `CC7` does for DMR. The editor writes it when there is no room. `NXP41280` also works for a unit call, like `NXPC4128`.
+
+### Fixed
+- **The radio could stop reacting to keys and PTT** (no key beep either) while the display and USB still worked, or
+  restart by itself, minutes or hours after power-on. Our entry code on the DSP loaded the stack
+  pointer in two steps. An interrupt exactly between the two saved its registers to an invalid address, the DSP crashed
+  and started over without its settings. All earlier versions have this fault. The stack pointer now changes in one
+  step, and the build refuses code that does it in two.
+- **Battery Saver:** our receivers pause while the radio sleeps. It then runs at a sixth of its clock speed, too slow for
+  some of their steps.
+
 ## V2.11 (2026-12-25)
 
 ### Added

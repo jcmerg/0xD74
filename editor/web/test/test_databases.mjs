@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cardFolder, copyToCard, csvRows, fetchTgs, tgsDb, usersDb, TGS_URL } from '../databases.js';
+import { cardFolder, copyToCard, csvRows, fetchTgs, tgsDb, idsDb, TGS_URL } from '../databases.js';
 
 const DMRDB = join(dirname(fileURLToPath(import.meta.url)), '../../../tools/dmrdb.py');
 const HEAD = 'RADIO_ID,CALLSIGN,FIRST_NAME,LAST_NAME,CITY,STATE,COUNTRY\n';
@@ -24,17 +24,25 @@ const python = (args, input) => {
 const err = m => e => e.name === 'DatabaseError' && e.message.includes(m);
 
 test('USERS.DB as tools/dmrdb.py makes it', () => {
-  const d = usersDb(LIST);
+  const d = idsDb(LIST);
   assert.equal(d.count, 4);
   assert.deepEqual(d.bytes, python(['--csv'], LIST));
   assert.equal(new TextDecoder().decode(d.bytes.subarray(16 + 24 + 4, 16 + 48)), 'N0CALL  Last one win');
-  assert.deepEqual(usersDb('\uFEFF' + LIST).bytes, d.bytes);
+  assert.deepEqual(idsDb('\uFEFF' + LIST).bytes, d.bytes);
+});
+test('NXDN.DB as tools/dmrdb.py makes it', () => {
+  const list = HEAD + '65535,N0CALL,A\n2,N1CALL,B\n', d = idsDb(list);
+  assert.deepEqual([d.name, d.count], ['NXDN.DB', 2]);
+  assert.deepEqual(d.bytes, python(['--nxdn', '--csv'], list));
+  assert.equal(idsDb(HEAD + '2,N1CALL,B\n65536,N0CALL,A\n').name, 'USERS.DB');
 });
 test('the real lists, when at hand', { skip: !process.env.USER_CSV }, () => {
   const t = readFileSync(process.env.USER_CSV, 'utf-8');
-  const d = usersDb(t);
+  const d = idsDb(t);
   assert.ok(d.count > 100000);
   assert.deepEqual(d.bytes, python(['--csv'], t));
+  const x = readFileSync(process.env.NXDN_CSV, 'utf-8'), nx = idsDb(x);
+  assert.equal(nx.name, 'NXDN.DB'); assert.deepEqual(nx.bytes, python(['--nxdn', '--csv'], x));
   const g = readFileSync(process.env.TG_JSON, 'utf-8');
   assert.deepEqual(tgsDb(JSON.parse(g)).bytes, python(['--tg', '--json'], g));
 });
@@ -44,10 +52,9 @@ test('TGS.DB as tools/dmrdb.py makes it', () => {
   assert.deepEqual(d.bytes, python(['--tg', '--json'], JSON.stringify(TGS)));
 });
 test('wrong files are refused', () => {
-  assert.throws(() => usersDb('<html>'), err('must begin with'));
-  assert.throws(() => usersDb(''), e => e.name === 'DatabaseError');
-  assert.throws(() => usersDb(HEAD), err('no DMR IDs'));
-  assert.throws(() => usersDb(HEAD + '2,N0CALL,A\n65000,N1CALL,B\n'), err('NXDN'));
+  assert.throws(() => idsDb('<html>'), err('must begin with'));
+  assert.throws(() => idsDb(''), e => e.name === 'DatabaseError');
+  assert.throws(() => idsDb(HEAD), err('no IDs'));
   for (const x of [null, [], {}, 'x', { error: { a: 1 } }]) assert.throws(() => tgsDb(x), err('no talkgroups'));
 });
 test('csvRows', () => assert.deepEqual([...csvRows('a,"b,""c""",\n\n"x\ny",z\r\n,')], [['a', 'b,"c"', ''], ['x\ny', 'z'], ['', '']]));
@@ -78,7 +85,7 @@ class Dir {                                                                    /
   }
 }
 test('copy to the card', async () => {
-  const files = { 'USERS.DB': usersDb(LIST).bytes, 'TGS.DB': tgsDb(TGS).bytes };
+  const files = { 'USERS.DB': idsDb(LIST).bytes, 'TGS.DB': tgsDb(TGS).bytes };
   const other = { data: new Uint8Array([1]) }, radio = new Dir('TH-D74', { SETTINGS: other });
   const card = new Dir('NO NAME', { KENWOOD: new Dir('KENWOOD', { 'TH-D74': radio }) }), steps = [];
   await copyToCard(card, files, (n, w) => steps.push(`${w} ${n}`));

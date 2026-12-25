@@ -36,6 +36,17 @@ pos_test: pos_test.c ../arm/pos.c ../arm/pos.h
 # digital TX trim, menu 996 (src/arm/trim.c): ./trim_test
 trim_test: trim_test.c ../arm/trim.c
 	$(CC) $(CFLAGS) -o $@ trim_test.c
+# the name databases on the SD card (src/arm/sdlook.c, tools/dmrdb.py): make names_check
+names_sd_test: names_sd_test.c ../arm/sdlook.c
+	$(CC) -O1 -Wall -Wno-unused-function -o $@ $<
+names_check: names_sd_test
+	rm -rf names_db && mkdir names_db
+	printf 'RADIO_ID,CALLSIGN,FIRST_NAME\n1027,N0DMR,A name of 12 and more\n9990000,N1DMR,B\n' > names_db/u.csv
+	printf 'RADIO_ID,CALLSIGN,FIRST_NAME\n1027,N0NXDN,Kim\n2,N1NXDN,B\n65535,N9LAST,Z\n65536,NO,NO\n' > names_db/n.csv
+	printf '{"1027": "A talkgroup", "91": "World"}' > names_db/t.json
+	cd names_db && python3 ../../../tools/dmrdb.py --csv u.csv && python3 ../../../tools/dmrdb.py --nxdn --csv n.csv && python3 ../../../tools/dmrdb.py --tg --json t.json
+	./names_sd_test names_db
+	rm -rf names_db
 # DAPNET rubric names on the SD card (src/arm/sdlook.c): ./rubric_sd_test
 rubric_sd_test: rubric_sd_test.c ../arm/sdlook.c
 	$(CC) $(CFLAGS) -o $@ rubric_sd_test.c

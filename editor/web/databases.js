@@ -1,9 +1,10 @@
-// The name files on the radio's microSD card, which src/arm/sdlook.c reads: USERS.DB (DMR ID -> callsign, first name)
-// and TGS.DB (talkgroup -> name). The same bytes as tools/dmrdb.py makes.
-// Format (little-endian): 16-byte header ("DMRU" / "DMRT", u32 count, u32 record size 24, u32 0), then records sorted
+// The name files on the radio's microSD card, which src/arm/sdlook.c reads: USERS.DB (DMR ID -> callsign, first name),
+// NXDN.DB (the same for NXDN IDs, from V2.12 on) and TGS.DB (talkgroup -> name). The same bytes as tools/dmrdb.py makes.
+// Format (little-endian): 16-byte header ("DMRU" / "DMRN" / "DMRT", u32 count, u32 record size 24, u32 0), then records sorted
 // by ID: u32 ID + 20 bytes ASCII, space padded (users: callsign 8 + first name 12; talkgroups: name 20).
 
 export const USERS_URL = 'https://radioid.net/static/user.csv';                    // no CORS: the browser must download it
+export const NXDN_URL = 'https://radioid.net/static/nxdn.csv';                     // the same
 export const TGS_URL = 'https://api.brandmeister.network/v2/talkgroup';            // {"91": "World-wide", ...}, with CORS
 export const CARD_PATH = ['KENWOOD', 'TH-D74', '0XD74'];
 
@@ -52,14 +53,15 @@ export function* csvRows(text) {
   }
 }
 
-/** RadioID.net's user.csv -> USERS.DB */
-export function usersDb(text) {
+/** RadioID.net's user.csv -> USERS.DB, or its nxdn.csv -> NXDN.DB: both look the same, but NXDN IDs end at 65535 and
+ *  almost every DMR ID is far above. Returns { name, bytes, count } */
+export function idsDb(text) {
   let col = null, top = 0;
   const recs = new Map();
   for (const r of csvRows(text.replace(/^\uFEFF/, ''))) {
     if (!col) {
       col = ['RADIO_ID', 'CALLSIGN', 'FIRST_NAME'].map(k => r.indexOf(k));
-      if (col.includes(-1)) throw new DatabaseError("This is not RadioID.net's user list: it must begin with RADIO_ID,CALLSIGN,FIRST_NAME.");
+      if (col.includes(-1)) throw new DatabaseError("This is not one of RadioID.net's lists: it must begin with RADIO_ID,CALLSIGN,FIRST_NAME.");
       continue;
     }
     const s = (r[col[0]] ?? '').trim(), id = /^\d+$/.test(s) ? Number(s) : 0;
@@ -67,9 +69,9 @@ export function usersDb(text) {
     recs.set(id, [(r[col[1]] ?? '').toUpperCase(), r[col[2]] ?? '']);
     if (id > top) top = id;
   }
-  if (!recs.size) throw new DatabaseError('There are no DMR IDs in this file.');
-  if (top <= 0xFFFF) throw new DatabaseError('This looks like the NXDN list. The radio needs the DMR list, user.csv.');
-  return build('DMRU', recs, [8, 12]);
+  if (!recs.size) throw new DatabaseError('There are no IDs in this file.');
+  const nxdn = top <= 0xFFFF;
+  return { name: nxdn ? 'NXDN.DB' : 'USERS.DB', ...build(nxdn ? 'DMRN' : 'DMRU', recs, [8, 12]) };
 }
 
 /** BrandMeister's talkgroup list (parsed JSON) -> TGS.DB */

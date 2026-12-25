@@ -1,6 +1,6 @@
 // The 0xD74 codeplug editor's page: the former Python editor's page script, with its server replaced by editor.js.
 import { State } from './editor.js';
-import { USERS_URL, copyToCard, fetchTgs, usersDb } from './databases.js';
+import { NXDN_URL, USERS_URL, copyToCard, fetchTgs, idsDb } from './databases.js';
 
 const NOSERIAL = 'This browser cannot reach the radio over USB. Use Chrome or Edge on a desktop computer, with this page opened ' +
   'over https, from localhost, or as the file 0xd74-editor.html. You can still open, edit and save codeplug files here.';
@@ -312,25 +312,29 @@ async function namesDo(out, busy, fn) {                                       //
     }
   } finally { nbusy = false; namesShow(); }
 }
-const usersFile = f => f && namesDo('nusrs', 'Reading the list …', async () => {
-  delete NAMES['USERS.DB'];
-  const d = usersDb(await f.text()); NAMES['USERS.DB'] = d.bytes; return `${num(d.count)} callsigns ready`;
-});
-$('nurl').href = USERS_URL;
+const IDS = { 'USERS.DB': 'DMR', 'NXDN.DB': 'NXDN' }, idCount = {};
+const idsReady = () => Object.keys(idCount).map(k => `${num(idCount[k])} ${IDS[k]} callsigns ready`).join(', ');
+async function idFiles(files) {                                               // user.csv, nxdn.csv or both
+  for (const f of [...files]) {
+    await namesDo('nusrs', 'Reading the list …', async () => { const d = idsDb(await f.text()); NAMES[d.name] = d.bytes; idCount[d.name] = d.count; return idsReady(); });
+    if (!$('nerr').hidden) { $('nusrs').textContent = idsReady(); return; }
+  }
+}
+$('nurl').href = USERS_URL; $('nxurl').href = NXDN_URL;
 $('names').onclick = () => { namesShow(); $('ndlg').showModal(); };
 $('nclose').onclick = () => $('ndlg').close();
 $('ntg').onclick = () => namesDo('ntgs', 'Downloading …', async () => { const d = await fetchTgs(); NAMES['TGS.DB'] = d.bytes; return `${num(d.count)} talkgroups ready`; });
 $('nusr').onclick = () => $('nfile').click();
-$('nfile').onchange = async () => { await usersFile($('nfile').files[0]); $('nfile').value = ''; };
+$('nfile').onchange = async () => { await idFiles($('nfile').files); $('nfile').value = ''; };
 const over = on => ['ndrop', 'ncard'].forEach(x => $(x).classList.toggle('over', on));
 $('ndlg').ondragover = e => { e.preventDefault(); over(true); };
 $('ndlg').ondragleave = () => over(false);
-$('ndlg').ondrop = async e => {                                               // user.csv, or the card's icon
+$('ndlg').ondrop = async e => {                                               // the ID lists, or the card's icon
   e.preventDefault(); over(false);
-  const it = [...e.dataTransfer.items].find(x => x.kind === 'file'), f = e.dataTransfer.files[0];      // both only valid until the first await
+  const it = [...e.dataTransfer.items].find(x => x.kind === 'file'), f = [...e.dataTransfer.files];      // both only valid until the first await
   if (!it) return;
   const h = it.getAsFileSystemHandle ? await it.getAsFileSystemHandle().catch(() => null) : null;
-  if (h?.kind !== 'directory') return usersFile(f);
+  if (h?.kind !== 'directory') return idFiles(f);
   if (!Object.keys(NAMES).length) { $('nerr').textContent = 'That is the card. Get the talkgroups or the callsigns first, then drag it here again.'; $('nerr').hidden = false; return; }
   copyNames(async () => {
     if (await h.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new DOMException('', 'NotAllowedError');

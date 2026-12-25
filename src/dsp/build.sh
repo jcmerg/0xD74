@@ -59,13 +59,15 @@ for f in codec2 quantise lsp interp phase sine nlp postfilter lpc kiss_fft kiss_
     cc "$C2" /src/codec2/$f.c c2_$f
 done
 $CL -mv6740 --abi=eabi --output_file=$O/entry.obj -c /src/dsp/entry.asm
+SNAP=
+case "$EXTRA" in *DSPSNAP*) $CL -mv6740 --abi=eabi --output_file=$O/snap.obj -c /src/dsp/snap.asm; SNAP=--retain=d74_snap;; esac
 cd $O
 # the CALLP targets are reached only through dsp_patch.py's redirects: kept with --retain. d74_hook as the entry
 # point (#10063: not _c_int00, on purpose: nothing of TI's start-up code is linked)
 $CL -mv6740 --abi=eabi -z --display_error_number --ram_model --entry_point=d74_hook --diag_suppress=10063 \
     --stack_size=0 --heap_size=0 --map_file=d74_hook.map \
     --retain=d74_hook --retain=d74_txpack --retain=dstar_dec_a --retain=hr_hdr_w --retain=hr_end_w \
-    --retain=hr_loss_w --retain=af_gate_a --retain=af_gate_b --retain=d74_txmod --retain=d74_txmod_dv \
+    --retain=hr_loss_w --retain=af_gate_a --retain=af_gate_b --retain=d74_txmod --retain=d74_txmod_dv $SNAP \
     --warn_sections -o d74_hook.elf *.obj /src/dsp/link.cmd /ti/lib/rts6740_elf.lib
 # B14 (the stock firmware's data-page pointer, which its interrupt handlers use) must not change while interrupts
 # are on. cl6x 8.x borrows it inside DINT .. RINT, as TI's manual allows: saved, used, restored. Checked: no
@@ -74,4 +76,9 @@ $CL -mv6740 --abi=eabi -z --display_error_number --ram_model --entry_point=d74_h
 awk '{ ops = $NF } ops ~ /(^|[,:])[Bb]14$/ && !off { print; bad = 1 }
      / DINT( |$)/ { off = 1 } / RINT( |$)/ { off = 0 } END { exit bad }' asm/d74_hook.dis > asm/b14.txt || {
     echo "ERROR: B14 written with interrupts on:"; head asm/b14.txt; exit 1; }
+# B15 (SP) must be a valid stack at every instruction: interrupts push on it. Loading it with MVK + MVKH leaves half an
+# address in it for a moment; an interrupt just there crashed the DSP (it started over alone, 2026-12-25). Build the
+# address in another register and copy it with one MV.
+awk '{ ops = $NF } /MVK/ && ops ~ /,[Bb]15$/ { print; bad = 1 } END { exit bad }' asm/d74_hook.dis > asm/b15.txt || {
+    echo "ERROR: SP loaded in two steps:"; head asm/b15.txt; exit 1; }
 grep -E " __l2_end| __ddr_end|^ *L2FREE|^ *DDRFREE" d74_hook.map | head -4

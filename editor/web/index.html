@@ -174,6 +174,7 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
     <label class="check" data-mem><input type="checkbox" name="skip"> Skip when scanning</label>
   </div>
   <p class="dim" data-m="DMR">The radio keeps the color code in the name, as <b>CC7</b>. The editor adds it for you.</p>
+  <p class="dim" data-m="NXDN">A RAN other than 1 goes into the UR call, or into the name as <b>RAN26</b> when there is no room.</p>
   <footer><button type="button" id="del">Delete channel</button><button type="button" id="undo">Undo changes</button><span></span><button type="button" id="cancel">Cancel</button><button class="main" type="submit">Save</button></footer>
 </form></dialog>
 <dialog id="rdlg" aria-labelledby="rt"><form id="rf" novalidate>
@@ -203,14 +204,14 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
   callsign, IDs and Bluetooth pairings: on a shared computer, delete them when you are done.</p><ul id="blist"></ul>
   <footer><button id="bdel">Delete all</button><span></span><button id="bclose" class="main">Close</button></footer></dialog>
 <dialog id="ndlg" aria-labelledby="nt"><h2 id="nt">Names for the SD card</h2>
-  <p>With these two files on its microSD card, the radio shows callsigns and names in place of DMR IDs and talkgroup numbers. Get one or both, then copy them.</p>
+  <p>With these files on its microSD card, the radio shows callsigns and names in place of DMR and NXDN IDs and talkgroup numbers. Get the ones you want, then copy them.</p>
   <p class="err" id="nerr" role="alert" hidden></p>
   <ol class="steps">
     <li><b>Talkgroup names</b> from BrandMeister
       <p><button id="ntg">Download talkgroups</button> <span id="ntgs" class="ok" aria-live="polite"></span></p></li>
     <li><b>Callsigns and names</b> from RadioID.net
-      <p>RadioID.net lets only you download its list, not this page. <a id="nurl" target="_blank" rel="noopener noreferrer">Download user.csv</a> (about 17 MB), then choose the file or drop it here:</p>
-      <div class="drop" id="ndrop"><button id="nusr">Choose user.csv</button> <span id="nusrs" class="ok" aria-live="polite"></span><input id="nfile" type="file" accept=".csv,text/csv" hidden></div></li>
+      <p>RadioID.net lets only you download its lists, not this page. Download <a id="nurl" target="_blank" rel="noopener noreferrer">user.csv</a> for DMR and P25 (about 17 MB) and <a id="nxurl" target="_blank" rel="noopener noreferrer">nxdn.csv</a> for NXDN (1 MB; shown from V2.12 on). Then choose the files or drop them here:</p>
+      <div class="drop" id="ndrop"><button id="nusr">Choose the lists</button> <span id="nusrs" class="ok" aria-live="polite"></span><input id="nfile" type="file" accept=".csv,text/csv" multiple hidden></div></li>
     <li><b>Copy to the card</b>
       <p>On the radio, set menu <b>980 USB Function</b> to <b>Mass Storage</b> and connect USB, or put the card into this computer. Then choose the card, or drag its icon here. Files of the same name are replaced, nothing else is touched.</p>
       <p class="dim" id="nmac" hidden>On a Mac, the card is not under Desktop in the choice: look for it under Locations on the left (often NO NAME), or press Shift+Cmd+G and enter <b>/Volumes</b>.</p>

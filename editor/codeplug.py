@@ -82,10 +82,12 @@ def parse_ur(ur, name=''):
         if re.fullmatch('[0-9]*', ur[3:]) and int(ur[3:] or 0) < 100:
             return {'mode': 'YSF', 'dgid': int(ur[3:] or 0)}
         return dstar
-    if len(ur) >= 3 and ur.startswith('NX'):
-        m = re.fullmatch('NX(PC)?([0-9]+)(?:/([0-9]+))?', ur)
-        if m and 1 <= int(m[2]) <= 65535 and int(m[3] or 1) <= 63:
-            return {'mode': 'NXDN', 'private': bool(m[1]), 'target': str(int(m[2])), 'ran': int(m[3] or 1)}
+    if re.match('N[X0-9]', ur):
+        m = re.fullmatch('N(?:X(PC?)?)?([0-9]+)(?:/([0-9]+))?', ur)
+        ran = name_word(name, 'RAN', 63)
+        ran = int(m[3]) if m and m[3] else 1 if ran is None else ran
+        if m and 1 <= int(m[2]) <= 65535 and ran <= 63:
+            return {'mode': 'NXDN', 'private': bool(m[1]), 'target': str(int(m[2])), 'ran': ran}
         return dstar
     m = re.fullmatch('(TG?|PC?)([0-9]+)(?:/([12]))?', ur)
     if m and 1 <= int(m[2]) <= 16777215:
@@ -200,7 +202,7 @@ WORD = r'(?<![0-9A-Za-z])(?i:%s)[0-9]{1,3}(?![0-9A-Za-z])'
 
 
 def set_word(name, key, value):
-    """the memory name with its CC / TS word set to value (None: removed); keeps its place in the name"""
+    """the memory name with its CC / TS / RAN word set to value (None: removed); keeps its place in the name"""
     new = '' if value is None else f'{key}{value}'
     if new and re.search(WORD % key, name):
         first = re.sub(WORD % key, '\0', name, count=1)
@@ -244,7 +246,11 @@ def make_ur(s, name):
     if mode == 'NXDN':
         dst = number(s.get('target'), 'Unit ID' if private else 'Talkgroup', 1, 65535)
         ran = number(s.get('ran', 1), 'RAN', 0, 63)
-        return ('NXPC' if private else 'NX') + str(dst) + (f'/{ran}' if ran != 1 else ''), name
+        bare, forms = set_word(name, 'RAN', None), [p + str(dst) for p in (('NXPC', 'NXP') if private else ('NX', 'N'))]
+        tries = [(f + (f'/{ran}' if ran != 1 else ''), bare) for f in forms]
+        if ran != 1:                              # no room in the UR call: the RAN goes into the name
+            tries += [(f, set_word(name, 'RAN', ran)) for f in forms]
+        return next(t for t in tries if len(t[0]) <= 8)
     if mode == 'YSF':
         return 'YSF' + (str(number(s['dgid'], 'DG-ID', 0, 99)) if s.get('dgid') not in (None, '', 0, '0') else ''), name
     if mode == 'M17':

@@ -31,6 +31,11 @@ DSP_DBG   += -DDBG_CRASH
 ARM_EXTRA += -DCRASH_TRAIL=1
 DEBUG     := 1
 endif
+# DSPSNAP=1: diagnostic DSP image. If the DSP starts over by itself, its registers and memory from just before are kept
+# (src/dsp/snap.asm; read with tools/dspsnap.py). The rest is the release's code.
+ifeq ($(DSPSNAP),1)
+DSP_DBG   += -DDSPSNAP
+endif
 # DEBUG=1 (and CRASHLOG=1): the ARM also gets the development CAT commands (screenshots with tools/thd74dbg.py, memory
 # writes, keys, SD card; src/arm/catext.c) and the caller-ID diagnostics. The release has only ZV and ZR (read-only),
 # which the codeplug editor and the installer use. Also a log of the last steps and a memory read that works while the UI
@@ -48,7 +53,7 @@ dsp:
 	@test -n "$(TI_CGT)$(DSP_HOST)" || { echo "give TI_CGT=<c6000 code generation tools dir> or DSP_HOST=<user@x86 host> (see src/dsp/Makefile)"; exit 1; }
 	$(MAKE) -C src/dsp clean
 	$(MAKE) -C src/dsp image TI_CGT="$(TI_CGT)" DSP_HOST="$(DSP_HOST)" IMAGE=../../$(DSP_IMAGE) EXTRA="$(DSP_FLAGS) $(DSP_DBG)" \
-	    L1P_WARN=$(if $(filter-out -DDBG_CRASH,$(DSP_DBG)),1,0) \
+	    L1P_WARN=$(if $(filter-out -DDBG_CRASH -DDSPSNAP,$(DSP_DBG)),1,0) \
 	    TXCALLP="$(DSP_CALLP)"
 	$(PY) tools/thd74flash.py keycheck $(DSP_IMAGE)
 

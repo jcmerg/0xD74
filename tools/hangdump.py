@@ -27,7 +27,8 @@ EV = {1: 'TX on', 2: 'TX off', 4: 'PTT injected', 5: 'caller-ID msg', 7: 'beep r
 
 
 def ok_range(a, n):
-    return 0 < n and (0xC0000000 <= a and a + n <= 0xC2500000 or 0x80000000 <= a and a + n <= 0x80002000)
+    return 0 < n and (0xC0000000 <= a and a + n <= 0xC2500000 or 0x80000000 <= a and a + n <= 0x80002000
+                      or 0x11800000 <= a and a + n <= 0x11840000)      # DSP L2 (mapped; read with --zr only)
 
 
 class Radio:
@@ -93,10 +94,16 @@ def main():
     for _ in range(6):
         lv.append(r.words(0x80000D2C, 2))
         time.sleep(0.1)
-    p('kernel counter', k[9], ' DSP', 'runs' if len(set(lv)) > 1 else 'STANDS STILL (or no receiver on)',
+    p('kernel counter', k[9], ' DSP', 'runs' if len(set(lv)) > 1 else 'levels stand still (battery saver asleep or no receiver on)',
       '(receive levels', ' '.join(f'{x:x}' for x, _ in lv) + ')')
     p('DSP mailbox', r.read(0x80000080, 24).hex(), 'DSP-control states', r.read(0xC235CB10, 12).hex(),
       'audio', r.read(0xC235DE78, 8).hex(), r.read(0xC235DB80, 16).hex())
+    # ARM -> DSP: messages waiting with the mailbox free = the DSP crashed and started over (V2.11 and older, src/dsp/entry.asm)
+    qn = r.words(0xC23573E8, 1)[0] & 0xFFFF
+    p('ARM mailbox', r.read(0x80000000, 4).hex(), 'waiting', qn, 'battery saver', r.read(0xC235E1B8, 4).hex(),
+      'request', r.read(0x8000012C, 4).hex(), "DSP's copy", r.read(0x118207F4, 4).hex() if o.zr else '-')
+    hi = r.words(0xC23413C8, 1)[0] & 0xFFFF
+    p('last messages to the DSP:', ' '.join(r.read(0xC23413C8 + 8 + 24 * ((hi - 8 + i) % 128), 4).hex() for i in range(8)))
 
     def table(off, n):
         return dict(enumerate(r.words(k[off // 4], n + 1)[1:], 1))
