@@ -292,6 +292,13 @@ static void stage_dec2(void)
     pstate = P_XO1;
 }
 
+#ifdef DBG_LOAD
+uint32_t voc_step_max[32];               /* debug: worst cycles of a frame's 1st, 2nd, ... preparation step (0 = the queue) */
+static int voc_step_n;
+#define STEP_MAX(dt) do { if (voc_step_n < 32 && (dt) > voc_step_max[voc_step_n]) voc_step_max[voc_step_n] = (dt); voc_step_n++; } while (0)
+#else
+#define STEP_MAX(dt) ((void)0)
+#endif
 /* one preparation stage (if any is pending); returns 1 if work was done */
 __attribute__((noinline)) static int prep_step(void)
 {
@@ -311,6 +318,7 @@ __attribute__((noinline)) static int prep_step(void)
 #endif
         dt = tsc() - t0;
         if (m && dt > *m) *m = dt;
+        STEP_MAX(dt);
         if (dt > voc_stats.prep_cycles_max) voc_stats.prep_cycles_max = dt;
         return 1;
     }
@@ -324,6 +332,10 @@ __attribute__((noinline)) static int prep_step(void)
         else stage_dec2();
         dt = tsc() - t0;
         if (dt > voc_stats.stage_max[st]) voc_stats.stage_max[st] = dt;
+#ifdef DBG_LOAD
+        if (st == 0) voc_step_n = 0;
+#endif
+        STEP_MAX(dt);
         dt = tsc() - t0;
         if (dt > voc_stats.prep_cycles_max) voc_stats.prep_cycles_max = dt;
         return 1;

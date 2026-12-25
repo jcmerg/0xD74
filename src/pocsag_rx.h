@@ -47,8 +47,11 @@ typedef struct {
     int      in_msg;
     uint32_t ric;
     int      func, errs, bad, ncw, addr_errs, batch_bad;
-    uint8_t  bits[(POCSAG_TEXT_MAX * 7 + 20 + 7) / 8];   /* message payload bits, in order */
-    int      nb;
+    int      nb;                   /* payload bits so far */
+    /* the text, made as the codewords come (all of it at the page's end took 22k cycles in one block) */
+    int      ch, chn;              /* character being received, its bits so far */
+    int      n, junk, end;         /* characters, implausible ones, 1 = NUL / ETX / EOT seen */
+    char     text[POCSAG_TEXT_MAX + 1];
     /* stats */
     uint32_t n_sync, n_cw, n_corr, n_bad, n_msg, n_drop;
 } pocsag_slicer_t;

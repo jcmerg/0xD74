@@ -5,7 +5,7 @@ STOCK_FW ?= ../../re/v111/00_FIRMWARE_00200000.bin
 BASE_FW ?= $(STOCK_FW)
 OUT ?= ../../build/fw_callerid.bin
 # firmware version (version.c and the header's version field, VER_PATCHES): up to 9 characters
-VERSION ?= V2.09
+VERSION ?= V2.10
 VERSION_HEX := $(shell printf '%-15.15s' '$(VERSION)' | od -An -tx1 | tr -d ' \n')
 
 # power-on logo: full screen 240x180 (logo.c + tools/boot_logo.py --full). LOGO is boot_logo.py's source

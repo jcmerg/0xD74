@@ -37,6 +37,7 @@ typedef struct {
     uint32_t sf;         /* superframe id */
     int8_t   have_lv;    /* g,b valid */
     float    g, b;       /* symbol scale / offset from the superframe's sync */
+    int8_t   st, d;      /* voice burst: 1 = timing (d samples) and levels found, the symbols are next */
 } dmr_pend_t;
 
 typedef struct {

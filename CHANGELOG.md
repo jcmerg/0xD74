@@ -3,12 +3,20 @@
 Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
 you update: see [Flash](README.md#flash).
 
+## V2.10 (2026-12-25)
+
+### Changed
+- **Less peak load on the DSP again**, with DMR and the pager receiver on: the text of a page is put together while it
+  is received, no longer all at once at its end; decoding a DMR burst is spread over two 0.5 ms blocks; and the start of
+  each voice frame now runs from fast internal memory. Measured: 68 % of a block at worst in runs of up
+  to 15 minutes; V2.09 reached 90 % in a run of 5 hours.
+
 ## V2.09 (2026-12-24)
 
 ### Changed
 - **Less peak load on the DSP** while receiving with the pager receiver on: the heaviest steps of the receivers and of the
-  voice decoder no longer fall into the same 0.5 ms block. Measured with DMR and the pager receiver: 88 % of a block at
-  worst, 93 % before. A block that takes too long is heard as a click.
+  voice decoder no longer fall into the same 0.5 ms block. Measured with DMR and the pager receiver: at most 88 % of a
+  block in a short run and 92 % in longer ones, 93 % before. A block that takes too long is heard as a click.
 
 ### Fixed
 - **A possible cause of a frozen radio:** with DMR and the pager receiver on, a radio lost its key beep after 1 to 2 hours

@@ -39,9 +39,16 @@ SECTIONS
     *(.text:xombe__irfft) *(.text:xombe__rfft) *(.text:xombe__dk_add_grain)
     *(.text:xombe__dk_wavetable) *(.text:xombe__synth_voiced_a)
     *(.text:xombe__synth_voiced_b) *(.text:xombe__phases) *(.text:xombe__dk_unvoiced_inv)
-    *(.text:xombe__spectral_shape_ts) *(.text:xombe__enhance)
+    *(.text:xombe__spectral_shape_ts)
     *(.text:xombe__enhance_a) *(.text:xombe__enhance_b) *(.text:xombe__golay23_decode)
     mini_libc.obj(.text:__c6xabi_divf)
+    /* the start of an AMBE+2 frame (parameters, both halves' sets) and the unvoiced synthesis: straight code run once per
+       frame or half, which waits for DDR on every line - the decoder's most expensive steps (2026-12-25: 61k / 56k cycles) */
+    *(.text:xombe__dec_start_frame) *(.text:decode_normal) *(.text:xombe__dec_play) *(.text:first_half_voice_after_voice) *(.text:harmonic_interp)
+    *(.text:xombe__dec_set_from_params) *(.text:xombe__smooth) *(.text:xombe__dequant) *(.text:xombe__assemble) *(.text:xombe__harmonic_lerp) *(.text:xombe__clamp_amp)
+    *(.text:xombe__L_from_f0) *(.text:xombe__pred_store_voice) *(.text:xombe__f3_first_half) *(.text:xombe__count_voiced)
+    *(.text:xombe__unpack49) *(.text:xombe__get_fields) *(.text:xombe__frame_class)
+    *(.text:xombe__synth_unvoiced_a) *(.text:xombe__synth_unvoiced_b) *(.text:noise_segment) *(.text:round_half_up) *(.text:xombe__harmonic_voicing) *(.text:harm_voicing)
   } > L2FREE
   .l2rodata : { dmr_rx.obj(.const) } > L2FREE
   .l2bss    : { *(.l2bss) } > L2FREE, type = NOLOAD, RUN_END(__l2_end)
@@ -52,6 +59,8 @@ SECTIONS
   .ddrtext   : { *(.text:xombe__pitch_errors_part) *(.text:xombe__kern_error_at) *(.text:xombe__pitch_refine_part)
                  *(.text:xombe__voicing_metric_part) *(.text:xombe__kern_line_fit) *(.text:window_value)
                  *(.text:xe_step) *(.text:xombe__es_step)
+                 *(.text:codec2_decode_3200) *(.text:apply_lpc_correction) *(.text:decode_lspds_scalar)
+                 *(.text:enc_pack) *(.text:lspd_bits) *(.text:speech_to_uq_lsps) *(.text:m_powf)
                  *(.ddrtext)
                  *(.text)
                  *(.pgtext) } > DDRFREE      /* POCSAG TX: last, so it does not move the rest */

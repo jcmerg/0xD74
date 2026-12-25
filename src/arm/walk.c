@@ -183,10 +183,11 @@ static void hang_step(uint32_t code, uint32_t a, uint32_t b)
     e[0] = KERNEL_CNT; e[1] = code << 24 | (a & 0xFFFFFFu); e[2] = b;
     e[3] = POOL_FREE(0x10) << 16 | (POOL_FREE(0x0F) & 0xFFFFu);
 }
-/* Without USB: a task that stays with one message for 16 DSP messages (about 30 s), or a pool somebody waits for that
-   long, is a hang. Then the pools, the waiting tasks with the return addresses on their stacks and the last 64 steps go to CRASH.LOG,
+/* Without USB: a task that is with one and the same message, or a pool that somebody waits for, at every look during
+   30 s is a hang (DSP clock; while the battery saver lets the DSP sleep it runs slower). Then the pools, the waiting tasks with the return addresses on their stacks and the last 64 steps go to CRASH.LOG,
    a line at a time as the Fs task takes them (about a minute; at most twice per boot). The DSP-control task and the UI
-   task both look, so either may be the one that hangs. All in hex; addresses: arm-none-eabi-addr2line / the .elf's nm */
+   task both look, so either may be the one that hangs (not both, and the DSP has to run: tools/hangdump.py sees those over
+   USB). All in hex; addresses: arm-none-eabi-addr2line / the .elf's nm */
 void sd_crash_line(const char *s, unsigned n);       /* sdlook.c */
 #define HC_OK(a) ((a) >= 0xC0000000u && (a) < 0xC2500000u && !((a) & 3u))
 static char hc_buf[192];
@@ -198,32 +199,36 @@ static char *hc_x(char *p, uint32_t v)
     for (; i >= 0; i -= 4) *p++ = "0123456789abcdef"[v >> i & 15u];
     return p;
 }
-void hang_check(int beat)
+#define HC_CLOCK (((const volatile uint32_t *)0x80001180u)[1])   /* the DSP's ms clock (hook.c ps_publish) */
+#define HC_MS    30000u
+void hang_check(void)
 {
     static const uint8_t box[5] = { 0xD, 0xE, 0xF, 0x10, 0x12 }, pool[7] = { 0xB, 0xD, 0xF, 0x10, 0x12, 0x1A, 0xE };
-    static uint32_t idx[5], since[12], beats, line, top;
+    static uint32_t idx[5], since[12], last, line, top;   /* since: the first look that found it so, 0 = it is fine */
     static uint8_t busy, runs;
     const volatile uint32_t *w, *mb = (const volatile uint32_t *)KCB[23], *mp = (const volatile uint32_t *)KCB[29];
-    uint32_t i, k, n;
+    uint32_t i, k, n, now = HC_CLOCK;
     char *p = hc_buf;
     if (busy) return;
     busy = 1;
-    if (beat) beats++;
+    if (now < last) for (i = 0; i < 12; i++) since[i] = 0;   /* the DSP started again */
+    last = now;
     if (!line) {
         for (i = k = 0; i < 12; i++) {
             if (i < 5) {
                 w = (const volatile uint32_t *)mb[box[i]];
-                if (w[2] != (uint32_t)w + 8u || w[7] != idx[i]) { idx[i] = w[7]; since[i] = beats; }
+                if (w[2] != (uint32_t)w + 8u || w[7] != idx[i]) { idx[i] = w[7]; since[i] = 0; continue; }
             } else {
                 w = (const volatile uint32_t *)mp[pool[i - 5]];
-                if (w[0] == (uint32_t)w) since[i] = beats;
+                if (w[0] == (uint32_t)w) { since[i] = 0; continue; }
             }
-            if (beats - since[i] >= 16u) k |= 1u << i;
+            if (!since[i]) since[i] = now ? now : 1u;
+            else if (now - since[i] >= HC_MS) k |= 1u << i;
         }
         if (!k || runs >= 2) { busy = 0; return; }
         runs++; line = 1; top = hang_n;
         *p++ = '\r'; *p++ = '\n'; *p++ = 'H'; *p++ = 'A'; *p++ = 'N'; *p++ = 'G';
-        p = hc_x(p, k); p = hc_x(p, beats); p = hc_x(p, top); p = hc_x(p, KERNEL_CNT);
+        p = hc_x(p, k); p = hc_x(p, now); p = hc_x(p, top); p = hc_x(p, KERNEL_CNT);
     } else if (msg_room(0x12) < 400u) { busy = 0; return; }
     else if (line == 1) {                              /* pools: number, free */
         *p++ = 'P';
@@ -251,7 +256,7 @@ void hang_check(int beat)
             for (k = 0; k < 4; k++) p = hc_x(p, hang_log[(top - n) % HL_N][k]);
             *p++ = ' '; *p++ = ';';
         }
-        if (++line == 2 + 0x1B + 16) { line = 0; for (i = 0; i < 12; i++) since[i] = beats; }
+        if (++line == 2 + 0x1B + 16) { line = 0; for (i = 0; i < 12; i++) since[i] = 0; }
     }
     *p++ = '\r'; *p++ = '\n';
     sd_crash_line(hc_buf, (unsigned)(p - hc_buf));
@@ -269,10 +274,10 @@ static void hang_beat(void)                          /* every DSP message: the U
     hang_beats++;
     if (v != last && v < 7) arm_trail(0x40, v, *(const volatile uint32_t *)0xC235DE7Cu);
     last = v;
-    hang_check(1);
+    hang_check();
 }
 #else
-void hang_check(int beat) { (void)beat; }
+void hang_check(void) {}
 #endif
 
 /* a PTT key event as the GPIO task posts it (c0161250): {src 0x0c, dst 0x210, ev 0xc01202, len 4, key 0x19, state} */

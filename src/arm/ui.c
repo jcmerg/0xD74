@@ -450,7 +450,8 @@ void term_poll(void);                                                   /* trim.
 void pager_ui_tick(void);                                               /* pager_tx.c: the band back after a page */
 /* The call state below (ds, lh, dl, dmr_*, call_*, amp_band, icon_kind) is used by three tasks: the DSP-control task (calls), the
    Fs task (names from the card) and the UI task (redraw). One at a time: who finds it in use leaves the job, and the
-   task that has it does it before it lets go. Nobody waits. */
+   task that has it does it before it lets go. Our own messages never wait; the stock's redraw and icon calls
+   (DISP_REFRESH, ICON_POST) can, for room in the caller's pool or in the display task's queue. */
 enum { CALL_MSG = 1, CALL_END = 2, CALL_NAME = 4, CALL_SYNC = 8, CALL_REDO = 16, CALL_END1 = 32 };   /* END1: the end before the MSG */
 static volatile uint8_t call_redo;         /* the call shown found no room for its messages: again once there is (ui_queue_run) */
 static void call_do(uint32_t job, const volatile uint8_t *d);
@@ -1187,10 +1188,10 @@ static void rubric_news(int r, int slot, const char *txt, int n, int other)     
 /* UI task (pghot.c ui_loop_tick, after every message) */
 void pager_ui_note(void);                               /* pager_tx.c */
 void sd_rubric_tick(void);                              /* sdlook.c */
-void hang_check(int beat);                              /* walk.c, DEBUG=1 */
+void hang_check(void);                                  /* walk.c, DEBUG=1 */
 void ui_queue_run(void)
 {
-    hang_check(0);
+    hang_check();
     pager_ui_note();
     sd_rubric_tick();
     if (call_redo && msg_room(0x10) >= 2560u) call_do(CALL_REDO, 0);   /* half the pool: it fits now */

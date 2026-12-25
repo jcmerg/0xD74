@@ -74,44 +74,40 @@ static int bch_fix(uint32_t *cw)
 }
 
 /* ---------------- message assembly ---------------- */
+static void msg_start(pocsag_slicer_t *s) { s->nb = s->ch = s->chn = s->n = s->junk = s->end = 0; }
+/* one payload bit: least significant first, 4 a digit (function 0) or 7 a character */
 static void put_bit(pocsag_slicer_t *s, int b)
 {
-    if (s->nb >= (int)sizeof s->bits * 8) return;
-    if (b) s->bits[s->nb >> 3] |= (uint8_t)(0x80 >> (s->nb & 7));
-    else s->bits[s->nb >> 3] &= (uint8_t)~(0x80 >> (s->nb & 7));
+    int c;
     s->nb++;
+    s->ch |= b << s->chn;
+    if (++s->chn < (s->func == 0 ? 4 : 7)) return;
+    c = s->ch; s->ch = s->chn = 0;
+    if (s->end || s->n >= POCSAG_TEXT_MAX) return;
+    if (s->func == 0) c = "0123456789*U -)("[c];
+    else {
+        /* DAPNET's Skyper rubric names / news: every character + 1, so 0x7F is a sharp s and '.' a hyphen (dapnet.c) */
+        int sky = s->ric == 4512u || s->ric == 4520u;
+        if (c == 0 || c == 0x03 || c == 0x04) { s->end = 1; return; }      /* NUL / ETX / EOT end the text */
+        if (!(sky && c == 0x7F)) {
+            if (c == '\n' || c == '\r') c = ' ';
+            if (c < 0x20 || c == 0x7F) { c = '.'; s->junk++; }
+            else if (c == '.' && !sky) s->junk++;
+        }
+    }
+    s->text[s->n++] = (char)c;
 }
-static int get_bit(const pocsag_slicer_t *s, int i) { return (s->bits[i >> 3] >> (7 - (i & 7))) & 1; }
 
 PG_COLD static void finish(pocsag_rx_t *p, pocsag_slicer_t *s, int clean)   /* clean: ended by an error-free codeword */
 {
     pocsag_msg_t *m = &p->msg;
-    int i, n = 0, junk = 0;
+    int i, n = s->n, junk = s->junk;
     if (!s->in_msg) return;
     s->in_msg = 0;
     m->ric = s->ric; m->func = s->func; m->rate = (int)(s - p->sl); m->errs = s->errs; m->bad = s->bad;
     m->numeric = s->func == 0;
-    if (m->numeric) {
-        static const char bcd[17] = "0123456789*U -)(";
-        for (i = 0; i + 4 <= s->nb && n < POCSAG_TEXT_MAX; i += 4) {
-            int d = get_bit(s, i) | get_bit(s, i + 1) << 1 | get_bit(s, i + 2) << 2 | get_bit(s, i + 3) << 3;
-            m->text[n++] = bcd[d];
-        }
-        while (n > 0 && m->text[n - 1] == ' ') n--;    /* padding */
-    } else {
-        /* DAPNET's Skyper rubric names / news: every character + 1, so 0x7F is a sharp s and '.' a hyphen (dapnet.c) */
-        int sky = s->ric == 4512u || s->ric == 4520u;
-        for (i = 0; i + 7 <= s->nb && n < POCSAG_TEXT_MAX; i += 7) {
-            int c = 0, k;
-            for (k = 0; k < 7; k++) c |= get_bit(s, i + k) << k;
-            if (c == 0 || c == 0x03 || c == 0x04) break;   /* NUL / ETX / EOT end the text */
-            if (sky && c == 0x7F) { m->text[n++] = (char)c; continue; }
-            if (c == '\n' || c == '\r') c = ' ';
-            if (c < 0x20 || c == 0x7F) { c = '.'; junk++; }
-            else if (c == '.' && !sky) junk++;
-            m->text[n++] = (char)c;
-        }
-    }
+    if (m->numeric) while (n > 0 && s->text[n - 1] == ' ') n--;    /* padding */
+    for (i = 0; i < n; i++) m->text[i] = s->text[i];
     m->text[n] = 0; m->len = n;
     {   /* plausibility: miscorrected codewords (>= 3 errors) can still look valid. A page without any
            message codeword is tone only (len 0): in a noisy batch a random word decodes as an address once in ~64, so
@@ -141,7 +137,7 @@ PG_COLD static void codeword(pocsag_rx_t *p, pocsag_slicer_t *s, uint32_t cw)
     if (!(cw & 0x80000000u)) {                          /* address codeword */
         finish(p, s, c == 0);
         if (c >= 2) { s->n_bad++; return; }            /* a wrong address makes a whole false page: be strict */
-        s->in_msg = 1; s->nb = 0; s->errs = c; s->bad = 0; s->ncw = 0; s->addr_errs = c;
+        s->in_msg = 1; msg_start(s); s->errs = c; s->bad = 0; s->ncw = 0; s->addr_errs = c;
         s->ric = (((cw >> 13) & 0x3FFFFu) << 3) | (uint32_t)(s->cw_index >> 1);
         s->func = (int)((cw >> 11) & 3);
     } else if (s->in_msg) {                             /* message codeword: 20 payload bits */

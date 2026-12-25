@@ -261,11 +261,12 @@ RX_COLD static void emb_cc(dmr_rx_t *rx, uint32_t ts, float g, float c)
 static float s_yv[108], s_sv[108], s_ys[24], s_ss[24];
 static unsigned char s_dib[108];
 
-static void decode_burst(dmr_rx_t *rx, dmr_pend_t *p)
+/* a voice burst, first part: timing and levels. 1 = the second part (burst_out) is next, in a later call: together they
+   were the receiver's worst block (67k cycles) */
+static int decode_burst(dmr_rx_t *rx, dmr_pend_t *p)
 {
     float g = p->g, c = p->b, best_e = 1e30f, *yv = s_yv, *sv = s_sv;
     int d, best_d = 0, j;
-    unsigned char *dib = s_dib;
 
     if (p->burst == 0) {
         /* timing + levels from the 24 known sync symbols */
@@ -282,7 +283,7 @@ static void decode_burst(dmr_rx_t *rx, dmr_pend_t *p)
                 rx->pend[j].g = g; rx->pend[j].b = c; rx->pend[j].have_lv = 1;
             }
     } else {
-        if (!p->have_lv || !(g > 0)) return;      /* no level estimate */
+        if (!p->have_lv || !(g > 0)) return 0;    /* no level estimate */
         for (d = -p->search; d <= p->search; d++) {
             float e = slice_err(rx, p->ts + d, g, c);
             if (e < best_e) { best_e = e; best_d = d; }
@@ -297,6 +298,15 @@ static void decode_burst(dmr_rx_t *rx, dmr_pend_t *p)
         }
         { float gg, cc; ls_fit(yv, sv, 108, &gg, &cc); if (gg > 0) { g = gg; c = cc; } }
     }
+    p->g = g; p->b = c; p->d = (int8_t)best_d; p->st = 1;
+    return 1;
+}
+/* second part: the symbols, colour code, embedded LC and voice frames */
+static void burst_out(dmr_rx_t *rx, dmr_pend_t *p)
+{
+    float g = p->g, c = p->b;
+    int best_d = p->d, j;
+    unsigned char *dib = s_dib;
     {
         float ig = 1.0f / g;
         for (j = 0; j < 108; j++) {
@@ -428,7 +438,7 @@ RX_SMALL static void add_pend(dmr_rx_t *rx, uint32_t ts, int burst, int search, 
         if (!rx->pend[i].used) {
             rx->pend[i].used = 1; rx->pend[i].ts = ts; rx->pend[i].due = ts + DUE_AFTER;
             rx->pend[i].burst = (signed char)burst; rx->pend[i].search = (short)search;
-            rx->pend[i].sf = sf; rx->pend[i].have_lv = 0; rx->pend[i].g = 0; rx->pend[i].b = 0;
+            rx->pend[i].sf = sf; rx->pend[i].st = 0; rx->pend[i].have_lv = 0; rx->pend[i].g = 0; rx->pend[i].b = 0;
             return;
         }
     }
@@ -685,15 +695,17 @@ void dmr_rx_process(dmr_rx_t *rx, const int16_t *x, int n)
         for (i = 0; i < DMR_MAXPEND; i++) {
             dmr_pend_t *p = &rx->pend[i];
             if (p->used && (int32_t)(rx->t - p->due) >= 0 &&
-                (best < 0 || p->burst < rx->pend[best].burst ||
-                 (p->burst == rx->pend[best].burst && (int32_t)(p->due - rx->pend[best].due) < 0)))
+                (best < 0 || p->st > rx->pend[best].st || (p->st == rx->pend[best].st && (p->burst < rx->pend[best].burst ||
+                 (p->burst == rx->pend[best].burst && (int32_t)(p->due - rx->pend[best].due) < 0)))))
                 best = i;
         }
         if (best >= 0 && rx->allow_decode) {
             uint32_t t0 = rx->tsc ? rx->tsc() : 0;
+            int more = 0;
             if (rx->pend[best].burst < 0) decode_data_burst(rx, &rx->pend[best]);
-            else decode_burst(rx, &rx->pend[best]);
-            rx->pend[best].used = 0; rx->busy = 1;
+            else if (rx->pend[best].st) burst_out(rx, &rx->pend[best]);
+            else more = decode_burst(rx, &rx->pend[best]);
+            rx->pend[best].used = more; rx->busy = 1;
             if (rx->tsc) { uint32_t dt = rx->tsc() - t0; if (dt > rx->dec_cyc_max) rx->dec_cyc_max = dt; }
         }
     }
