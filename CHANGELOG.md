@@ -163,7 +163,7 @@ you update: see [Flash](README.md#flash).
 ### Changed
 - **New name: 0xD74.** The project continues on its own as 0xD74 (based on OpenD74, still GPL-2.0-or-later), with a
   new power-on logo. Versions continue at V2.01 (Kenwood never released a V2 for the TH-D74, so the
-  programming-mode screen can't mistake it for stock firmware); the last OpenD74 release was V0.08b.
+  programming-mode screen can't mistake it for stock firmware); the last OpenD74 release was V0.07b.
   The patch file is now `firmware/0xd74.patch`, the images `build/0xd74_dsp.bin` and `build/0xd74_fw.bin`.
   The installer accepts radios running OpenD74 as before.
 - **DMR timeslot in the call display, always.** UR shows the received talkgroup or ID with its timeslot. When the
@@ -209,6 +209,8 @@ you update: see [Flash](README.md#flash).
   `/KENWOOD/TH-D74/0XD74/CRASH.LOG` on the microSD.
 
 ## V0.08b (2026-12-20)
+
+Never released in OpenD74: offered there as a pull request, then continued as 0xD74.
 
 ### Added
 - **Received calls in the stock D-STAR call display.** DMR, YSF, NXDN, P25 and M17 calls now appear just like a
