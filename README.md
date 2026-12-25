@@ -558,7 +558,8 @@ Your own DV/FM key-ups and terminal mode (transmitter off) were re-checked as un
 Kenwood's MCP-D74 and other programs see a P25 or DMR channel as just "DV" with an odd UR call. 0xD74 has its own
 editor: one file, **`0xd74-editor.html`**, attached to each [release](https://github.com/jcmerg/0xD74/releases) and in
 [editor/web/](editor/web/). Download it and open it with a double click in **Chrome or Edge** on a desktop computer
-(Windows, macOS, Linux). Nothing else is needed: no Python, no server, no internet connection. It reaches the radio
+(Windows, macOS, Linux). Nothing else is needed: no Python, no server, and an internet connection only to download the
+talkgroup and callsign lists. It reaches the radio
 with the browser's Web Serial; Firefox, Safari and phones have none, and there it can only open and save codeplug files.
 
 1. Connect the radio with USB, turn it on normally, and choose **Read radio** (about 8 seconds). The first time the
@@ -579,6 +580,11 @@ with the browser's Web Serial; Firefox, Safari and phones have none, and there i
 | DTMF | DTMF and EchoLink memories |
 | FM radio | The 10 FM broadcast memories |
 | Settings | Every menu setting by its menu number, with the radio's own choices, 0xD74's included |
+
+**Names for the SD card.** This button needs no codeplug. It downloads BrandMeister's talkgroup names, turns RadioID.net's
+`user.csv` into the radio's format, and copies both to the microSD card: set menu 980 to **Mass Storage** and connect USB,
+or put the card into the computer. RadioID.net does not let other web pages load its list, so you download that file with
+the link and choose it. NXDN IDs have no list on the radio yet.
 
 **What it does to your radio.** It writes through the radio's own PC programming mode. Before writing it saves a backup
 of what it read: the browser keeps the last 10 (button **Backups**, where each can be downloaded or deleted). It writes only the bytes you changed, and only if the radio still holds what was read there.
@@ -643,8 +649,9 @@ tested by the host tests (`src/test/digi_test.c`), not yet on the air.
 
 Files live in `/KENWOOD/TH-D74/0XD74/` on the radio's microSD (before 12/2026 `/KENWOOD/TH-D74/DMR/`; the databases
 are still found there, new logs go to `0XD74`):
-- `USERS.DB`: DMR ID → callsign/name, built with `tools/dmrdb.py` from RadioID.net's public list;
-- `TGS.DB`: talkgroup names, built with `tools/dmrdb.py --tg` from BrandMeister;
+- `USERS.DB`: DMR ID → callsign/name, from RadioID.net's public list;
+- `TGS.DB`: talkgroup names, from BrandMeister. The [codeplug editor](#codeplug-editor) makes both and copies them to the
+  card: button **Names for the SD card**. (On the command line: `tools/dmrdb.py` and `tools/dmrdb.py --tg`);
 - `LASTHEARD.CSV` and `PAGES.CSV`: written by the radio;
 - `RUBRICS.TXT`: the DAPNET rubric names heard, written and read by the radio;
 - `CRASH.LOG`: only with a crash-log build (`make CRASHLOG=1`): what ran before each reset.
@@ -839,7 +846,7 @@ Notes:
 | Two memories suddenly hold the same channel | [F] then [MR] stores the current channel into another memory. Press [MR] alone to recall one. |
 | Hear noise on a digital channel | Another mode is on the frequency. Stock audio is muted only while a digital-only channel hears a signal we do not decode. |
 | Pager messages do not pop up | Menu 995 Pager RIC must match the page's RIC (0 = show every page). |
-| Talkgroup or caller names missing | `USERS.DB` / `TGS.DB` in `/KENWOOD/TH-D74/0XD74/` on the microSD (`tools/dmrdb.py`). |
+| Talkgroup or caller names missing | `USERS.DB` / `TGS.DB` in `/KENWOOD/TH-D74/0XD74/` on the microSD (codeplug editor: **Names for the SD card**). |
 
 ## Repository layout
 

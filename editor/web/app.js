@@ -1,5 +1,6 @@
 // The 0xD74 codeplug editor's page: the former Python editor's page script, with its server replaced by editor.js.
 import { State } from './editor.js';
+import { USERS_URL, copyToCard, fetchTgs, usersDb } from './databases.js';
 
 const NOSERIAL = 'This browser cannot reach the radio over USB. Use Chrome or Edge on a desktop computer, with this page opened ' +
   'over https, from localhost, or as the file 0xd74-editor.html. You can still open, edit and save codeplug files here.';
@@ -289,6 +290,49 @@ const forget = async (question, fn) => {
 $('backups').onclick = async () => { await showBackups(); $('bdlg').showModal(); };
 $('bdel').onclick = () => forget('Delete all backups in this browser? They cannot be restored.', s => s.clear());
 $('bclose').onclick = () => $('bdlg').close();
+
+// USERS.DB and TGS.DB for the radio's card (databases.js); independent of the codeplug
+const NAMES = {};
+let nbusy = false;
+const num = n => n.toLocaleString('en');
+function namesShow() {
+  $('ntg').disabled = $('nusr').disabled = nbusy;
+  $('nsave').disabled = $('ncopy').disabled = nbusy || !Object.keys(NAMES).length;
+}
+async function namesDo(out, busy, fn) {                                       // one at a time; out shows the result
+  if (nbusy) return;
+  nbusy = true; $('nerr').hidden = true; $('ncops').textContent = ''; $(out).textContent = busy; namesShow();
+  try { $(out).textContent = await fn(); } catch (e) {
+    $(out).textContent = '';
+    if (e.name !== 'AbortError') {
+      $('nerr').textContent = e.name === 'DatabaseError' ? e.message : e.name === 'QuotaExceededError' ? 'The card is full.' :
+        e.name === 'NotAllowedError' ? 'The browser may not write to this folder. Allow it when it asks, and check that the card is not locked.' :
+        `That did not work: ${e.message} Is the card still connected?`;
+      $('nerr').hidden = false;
+    }
+  } finally { nbusy = false; namesShow(); }
+}
+const usersFile = f => f && namesDo('nusrs', 'Reading the list …', async () => {
+  delete NAMES['USERS.DB'];
+  const d = usersDb(await f.text()); NAMES['USERS.DB'] = d.bytes; return `${num(d.count)} callsigns ready`;
+});
+$('nurl').href = USERS_URL;
+$('names').onclick = () => { namesShow(); $('ndlg').showModal(); };
+$('nclose').onclick = () => $('ndlg').close();
+$('ntg').onclick = () => namesDo('ntgs', 'Downloading …', async () => { const d = await fetchTgs(); NAMES['TGS.DB'] = d.bytes; return `${num(d.count)} talkgroups ready`; });
+$('nusr').onclick = () => $('nfile').click();
+$('nfile').onchange = async () => { await usersFile($('nfile').files[0]); $('nfile').value = ''; };
+$('ndlg').ondragover = e => { e.preventDefault(); $('ndrop').classList.add('over'); };
+$('ndlg').ondragleave = () => $('ndrop').classList.remove('over');
+$('ndlg').ondrop = e => { e.preventDefault(); $('ndrop').classList.remove('over'); usersFile(e.dataTransfer.files[0]); };
+$('nsave').onclick = () => { for (const [name, b] of Object.entries(NAMES)) download(name, b, 'application/octet-stream');
+  $('ncops').textContent = 'Saved. Put them into KENWOOD/TH-D74/0XD74 on the card.'; };
+$('ncopy').hidden = !window.showDirectoryPicker;
+$('ncopy').onclick = () => namesDo('ncops', 'Choose the card …', async () => {
+  const card = await showDirectoryPicker({ id: 'card', mode: 'readwrite' });
+  await copyToCard(card, NAMES, (name, what) => { $('ncops').textContent = `${what} ${name} …`; });
+  return 'Copied and checked. Eject the card on this computer, set menu 980 back, and turn the radio off and on.';
+});
 // MHz typed with a decimal comma (438,725 as on a German keyboard) is the same as with a point
 const point = form => { for (const k of ['freq', 'offset']) if (typeof form[k] === 'string') form[k] = form[k].replace(',', '.'); return form; };
 const F = $('f'), json = (p, o) => post(p, JSON.stringify(o));
@@ -339,7 +383,7 @@ $('wno').onclick = () => $('wdlg').close();
 $('wall').onclick = async () => { $('wdlg').close(); try { await json('/api/revert', {}); await refresh(); } catch (e) { say(e.message); } };
 $('wyes').onclick = async () => { $('wdlg').close(); say(); if (!ED.serial) return say(NOSERIAL); try { await json('/api/write', {}); watch(); } catch (e) { say(e.message); } };
 $('connect').onclick = async () => { say(); if (!ED.serial) return say(NOSERIAL); if (await ED.connect()) say('Radio connected. Choose Read radio.', true); };
-addEventListener('beforeunload', e => { if (S?.changes?.length || ED.job.state !== 'idle') e.preventDefault(); });
+addEventListener('beforeunload', e => { if (S?.changes?.length || ED.job.state !== 'idle' || nbusy) e.preventDefault(); });
 for (const id of ['q', 'fmode', 'fgroup', 'fwarn']) $(id).oninput = rows; $('sq').oninput = $('schg').onchange = settings; $('show').onchange = () => { settings(); lists(); };
 const tabs = [...document.querySelectorAll('[role=tab]')];
 const pick = t => tabs.forEach(x => { const on = x === t; x.setAttribute('aria-selected', on); x.tabIndex = on ? 0 : -1; $(x.getAttribute('aria-controls')).hidden = !on; });

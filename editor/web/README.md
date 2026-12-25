@@ -15,6 +15,9 @@ TH-D74 over USB with Web Serial.
 
 Everything happens in the page. The codeplug is not sent anywhere.
 
+**Names for the SD card** makes `USERS.DB` and `TGS.DB` and copies them to the radio's card. Its talkgroup download from
+BrandMeister is the page's only connection to the internet (the page's CSP allows no other).
+
 ## Where to open it
 
 - **As one file:** `0xd74-editor.html` holds the whole editor. Download it and open it with a double click in Chrome or
@@ -37,6 +40,7 @@ Everything happens in the page. The codeplug is not sent anywhere.
 | `editor.js` | the editor's state, writing with checks, the page's API (was `editor.py`'s `State`) |
 | `codeplug.js` | the codeplug format and every editing rule (a port of `editor/codeplug.py`) |
 | `radio.js` | the radio over Web Serial: ID / ZR reads and the PC programming mode |
+| `databases.js` | the name files for the SD card: the lists, the file format, copying (as `tools/dmrdb.py`) |
 | `menu.js` | made from `../menu.json` by `make_menu_js.py`: run it after changing that file |
 | `0xd74-editor.html` | the whole editor in one file, made by `make_single.mjs` (`node editor/web/make_single.mjs`): run it after changing any of the above |
 

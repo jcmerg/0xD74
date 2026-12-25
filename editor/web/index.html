@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; connect-src https://api.brandmeister.network; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>0xD74 codeplug</title>
 <style>
@@ -51,6 +51,10 @@ dialog::backdrop { background: rgb(0 0 0 / .5); } dialog h2 { margin: 0 0 12px; 
 .grid label.check { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 15px; align-self: end; min-height: 36px; }
 footer { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; } footer span { flex: 1; }
 .err { margin: 0 0 12px; padding: 8px 12px; border-radius: 6px; background: var(--warn-bg); color: var(--warn); }
+.steps { margin: 0; padding-left: 20px; } .steps > li { margin: 0 0 14px; } .steps p { margin: 4px 0 8px; }
+.drop { border: 1px dashed var(--line); border-radius: 8px; padding: 10px 12px; } .drop.over { border-color: var(--accent); background: var(--hover); }
+.ok { color: var(--accent); }
+a { color: var(--accent); }
 #wlist { max-height: 40vh; overflow: auto; padding-left: 20px; }
 #msg.good { background: var(--hover); color: var(--accent); }
 td button.ch { border: 0; background: none; padding: 2px 4px; min-height: 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
@@ -72,6 +76,7 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
   <button id="save" disabled>Save codeplug</button>
   <button id="csv" disabled>Export CSV</button>
   <button id="backups">Backups</button>
+  <button id="names">Names for the SD card</button>
   <label class="tag" id="lshow" hidden><input type="checkbox" id="show"> Show my callsign and IDs</label>
 </header>
 <main>
@@ -82,6 +87,7 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
     <h2>Read your radio to begin</h2>
     <p>Connect the TH-D74 with USB and turn it on normally, then choose <b>Read radio</b>. The browser asks which device to use: choose the TH-D74. It takes about ten seconds. You can also open a codeplug you saved here before.</p>
     <p class="dim">Nothing on the radio changes until you choose Write to radio. The editor runs in this page only: your codeplug is not sent anywhere.</p>
+    <p class="dim">For callsigns and talkgroup names on the display, choose <b>Names for the SD card</b>. That needs no codeplug.</p>
     <p class="dim">It needs Chrome or Edge on a desktop computer to reach the radio (Web Serial).</p>
   </section>
   <div id="data" hidden>
@@ -196,6 +202,20 @@ td input.cell.wide { width: 30em; } td input.cell:disabled { opacity: .55; } .li
   computer. Download one to keep it for good, or to open it here. A backup holds everything on the radio, also your
   callsign, IDs and Bluetooth pairings: on a shared computer, delete them when you are done.</p><ul id="blist"></ul>
   <footer><button id="bdel">Delete all</button><span></span><button id="bclose" class="main">Close</button></footer></dialog>
+<dialog id="ndlg" aria-labelledby="nt"><h2 id="nt">Names for the SD card</h2>
+  <p>With these two files on its microSD card, the radio shows callsigns and names in place of DMR IDs and talkgroup numbers. Get one or both, then copy them.</p>
+  <p class="err" id="nerr" role="alert" hidden></p>
+  <ol class="steps">
+    <li><b>Talkgroup names</b> from BrandMeister
+      <p><button id="ntg">Download talkgroups</button> <span id="ntgs" class="ok" aria-live="polite"></span></p></li>
+    <li><b>Callsigns and names</b> from RadioID.net
+      <p>RadioID.net lets only you download its list, not this page. <a id="nurl" target="_blank" rel="noopener noreferrer">Download user.csv</a> (about 17 MB), then choose the file or drop it here:</p>
+      <div class="drop" id="ndrop"><button id="nusr">Choose user.csv</button> <span id="nusrs" class="ok" aria-live="polite"></span><input id="nfile" type="file" accept=".csv,text/csv" hidden></div></li>
+    <li><b>Copy to the card</b>
+      <p>On the radio, set menu <b>980 USB Function</b> to <b>Mass Storage</b> and connect USB, or put the card into this computer. Then choose the card. Files of the same name are replaced, nothing else is touched.</p>
+      <p><button id="ncopy" class="main" disabled>Copy to the card</button> <button id="nsave" disabled>Save the files here</button> <span id="ncops" class="ok" aria-live="polite"></span></p></li>
+  </ol>
+  <footer><span></span><button id="nclose">Close</button></footer></dialog>
 <dialog id="wdlg" aria-labelledby="wt"><h2 id="wt">Write to the radio?</h2>
   <p>These will change. Everything else on the radio stays as it is.</p><ul id="wlist"></ul>
   <p class="dim">The editor first saves a backup of what it read, under <b>Backups</b>. The editor checks everything after writing. The radio restarts when it is done. Keep the cable connected and this page open.</p>

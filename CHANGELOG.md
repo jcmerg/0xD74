@@ -8,6 +8,8 @@ you update: see [Flash](README.md#flash).
 ### Added
 - **DMR from simplex hotspots and other radios is received.** They mark their bursts with another sync pattern than
   repeaters and duplex hotspots do; up to V2.10 only the latter was recognised, so DMR on simplex stayed silent.
+- **Codeplug editor: Names for the SD card.** It makes the lists of callsigns (RadioID.net) and talkgroup names
+  (BrandMeister) and copies them to the radio's card. No Python script is needed for them any more.
 
 ### Changed
 - **DMR simplex or duplex follows the channel:** with a transmit shift the radio wakes the repeater and waits for it,

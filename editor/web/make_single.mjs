@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OUT = join(HERE, '0xd74-editor.html');
-const ORDER = ['menu', 'codeplug', 'radio', 'editor', 'app'];       // each after the modules it imports
+const ORDER = ['menu', 'codeplug', 'radio', 'editor', 'databases', 'app'];       // each after the modules it imports
 
 function wrap(name, src, names) {
   const body = src.split('\n').map(line => {
@@ -20,7 +20,7 @@ function wrap(name, src, names) {
     if ((m = line.match(/^import (\w+) from '\.\/(\w+)\.js';$/))) return `const ${m[1]} = M.${m[2]}.default;`;
     if (/^\s*import\b/.test(line)) throw Error(`${name}.js: import not understood: ${line}`);
     if (line.startsWith('export default ')) return 'const __default = ' + line.slice(15);
-    if (/^export (async function|function|class|const) /.test(line)) return line.slice(7);
+    if (/^export (async function|function\*?|class|const) /.test(line)) return line.slice(7);
     if (/^\s*export\b/.test(line)) throw Error(`${name}.js: export not understood: ${line}`);
     return line;
   }).join('\n');
