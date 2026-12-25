@@ -34,6 +34,24 @@ int dapnet_rubric_news(const char *t, int n, int *rubric, int *slot, char *text,
     return unshift(t + 2, n - 2, text, max);
 }
 
+static int put_num(char *out, int k, int max, int v)     /* 1..95 */
+{
+    if (v > 9 && k < max) out[k++] = (char)('0' + v / 10);
+    if (k < max) out[k++] = (char)('0' + v % 10);
+    return k;
+}
+int dapnet_csv(uint32_t ric, const char *t, int n, char *out, int max)
+{
+    int r, s = 0, k = 0;
+    if (ric == DAPNET_RIC_NEWS) { if (dapnet_rubric_news(t, n, &r, &s, out, 0) < 0) return -1; }
+    else if (ric != DAPNET_RIC_NAME || dapnet_rubric_name(t, n, &r, out, 0) < 0) return -1;
+    k = put_num(out, k, max, r);
+    if (s) { if (k < max) out[k++] = '/'; k = put_num(out, k, max, s); }
+    if (k < max) out[k++] = ':';
+    if (k < max) out[k++] = ' ';
+    return k + (s ? unshift(t + 2, n - 2, out + k, max - k) : unshift(t + 3, n - 3, out + k, max - k));
+}
+
 static int two(const char *p, int lo, int hi)
 {
     int v;

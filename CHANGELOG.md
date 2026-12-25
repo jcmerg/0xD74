@@ -16,6 +16,8 @@ you update: see [Flash](README.md#flash).
   `/KENWOOD/TH-D74/0XD74/`. You can delete the old file and folder yourself.
 - **QSO log (180):** signals received on a channel shown as POC are no longer logged there. The pages are in `PAGES.CSV`,
   and your own transmissions are logged as before.
+- **`PAGES.CSV`:** DAPNET rubric news and names are written decoded and in full, for example `28/3: DARC: …` (rubric 28,
+  slot 3), no longer in the shifted code in which they are sent. Lines already in the file stay as they are.
 
 ## V2.12 (2026-12-25)
 

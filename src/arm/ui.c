@@ -1344,7 +1344,12 @@ static void page_done(void)
             else if (m == 3) uq_put(UQ_OTHER, pg_ric, pg_flags >> 4 & 3, 0, pg_text, pg_len);   /* Monitor: the others as "oM" */
         }
     }
-    page_csv(band, rate, pg_ric, pg_flags >> 4 & 3, !pg_len ? "tone" : (pg_flags & 8) ? "numeric" : "alpha", (pg_flags & 0x40) != 0, pg_text, pg_len);
+    {   /* rubric news and names decoded, everything else as received */
+        static char d[PG_MAX + 8];
+        int n = (pg_flags & 8) ? -1 : dapnet_csv(pg_ric, pg_text, pg_len, d, sizeof d);
+        page_csv(band, rate, pg_ric, pg_flags >> 4 & 3, !pg_len ? "tone" : (pg_flags & 8) ? "numeric" : "alpha",
+                 (pg_flags & 0x40) != 0, n < 0 ? pg_text : d, n < 0 ? pg_len : n);
+    }
 }
 
 void ui_page(const volatile uint8_t *d)

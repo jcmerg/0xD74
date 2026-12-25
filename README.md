@@ -358,6 +358,7 @@ same reason a German pager shows `@` as `§`, as with DAPNET.
   every page as yours and `Monitor` every page as another's. The message list holds 100 entries, and a full list takes
   nothing new while its oldest entry is unread (stock behaviour; sent pages are then missing from it too). The
   pop-up then says `(list full)`, or tells you after sending: read or delete old entries. Every page is still written to `PAGES.CSV`; a page you sent is there too, with the type `sent`.
+  Rubric news are written there decoded and in full, as `rubric/slot: text` (`28/3: DARC: …`), rubric names as `28: name`.
 - **POC icon:** once a page is received on an FM or NFM channel, it shows POC in place of FM until you change the frequency.
   Signals received there are not written to the radio's QSO log (180) then; the pages are in `PAGES.CSV`.
 - **670–679 Rubric 1–10**: `Off` or a DAPNET rubric. The radio learns the rubric names that DAPNET sends (RIC 4512);

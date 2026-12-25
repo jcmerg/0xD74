@@ -26,8 +26,20 @@ static void tm(const char *s, int ok, int y, int mo, int d, int h, int mi, int s
     CHECK(k == 0 && v[0] == y && v[1] == mo && v[2] == d && v[3] == h && v[4] == mi && v[5] == se,
           "time '%s': %d %d-%d-%d %d:%d:%d", s, k, v[0], v[1], v[2], v[3], v[4], v[5]);
 }
+static void csv(uint32_t ric, const char *s, const char *want)
+{
+    char out[100]; int k = dapnet_csv(ric, s, (int)strlen(s), out, sizeof out);
+    if (!want) { CHECK(k == -1, "csv '%s' decoded (%d)", s, k); return; }
+    CHECK(k == (int)strlen(want) && !memcmp(out, want, strlen(want)), "csv '%s': k %d '%.*s'", s, k, k > 0 ? k : 0, out);
+}
 int main(void)
 {
+    csv(4520, "H!Fejohfo.Ofdlbsibvtfo", "41/1: Edingen-Neckarhausen");
+    csv(4520, "~*Bcd", "95/10: Abc"); csv(4520, "\x20!Bcd", "1/1: Abc");
+    csv(4512, "1H*EY.Jogp", "41: DX-Info");
+    csv(4520, "\x1f!Bcd", 0); csv(4512, "2H*EY", 0);       /* not in the format: as received */
+    csv(4521, "H!Bcd", 0); csv(2504, "193500   161018", 0);  /* other RICs: as received */
+    { char o[8]; int k = dapnet_csv(4520, "~*Bcdefghi", 10, o, 7); CHECK(k == 7 && !memcmp(o, "95/10: ", 7), "csv full: %d", k); }
     news("H!Fejohfo.Ofdlbsibvtfo", 41, 1, "Edingen-Neckarhausen");
     news("\x20!Bcd", 1, 1, "Abc");                 /* rubric 1 */
     news("~*Bcd", 95, 10, "Abc");                  /* rubric 95, slot 10 */
