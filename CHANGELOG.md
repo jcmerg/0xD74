@@ -3,11 +3,14 @@
 Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
 you update: see [Flash](README.md#flash).
 
-## Unreleased
+## V2.16 (2026-12-30)
 
 ### Fixed
 - **Text messages over DMR:** a received text of more than 160 characters lost its end without a sign; now it ends in `...`. Two long
   texts that differ only behind the cut are no longer taken for a repeat, so the second one is shown too.
+- **Text messages over DMR:** the pop-up of a received text closed again at once, because the radio's own acknowledgement closed it. Now
+  pop-up and beep come when the acknowledgements are out, usually a few seconds later; the text is in the list at once. A message pop-up
+  that is open while the radio sends data by itself (an acknowledgement, your position) comes back after it.
 
 ## V2.15 (2026-12-27)
 

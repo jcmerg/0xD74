@@ -15,7 +15,7 @@ static int hex(const char *s, uint8_t *o) { int n = 0; unsigned v; while (sscanf
 #define BM 262993u
 static uint32_t now;
 static struct { ds_burst_t b[DS_BURSTS]; int n, pre; uint32_t dst, t; } sent[64];
-static int air_res, nsent, busy_air, refuse, n_text, n_rep, rep_ok;
+static int air_res, nsent, busy_air, refuse, n_text, n_rep, rep_ok, text_ans;
 static char text[DS_TEXT + 1]; static uint32_t text_src;
 int ds_air(const ds_burst_t *b, int n, int pre, uint32_t dst)
 {
@@ -24,7 +24,7 @@ int ds_air(const ds_burst_t *b, int n, int pre, uint32_t dst)
     nsent++; busy_air = 60 * (n + pre) + 200;
     return 1;
 }
-void ds_text(uint32_t src, const char *t, int n) { memcpy(text, t, (size_t)n); text[n] = 0; text_src = src; n_text++; }
+void ds_text(uint32_t src, const char *t, int n) { memcpy(text, t, (size_t)n); text[n] = 0; text_src = src; n_text++; text_ans = ds_answering(); }
 void ds_report(uint32_t dst, int ok) { (void)dst; n_rep++; rep_ok = ok; }
 static void run(int ms)
 {
@@ -197,6 +197,14 @@ int main(void)
       /* two that differ only behind the cut: both shown; the same one again with a new number: a repeat */
       memset(l, 'a', 199); l[161] = 0; reset(); n = bm_text(l, 2, o); give(o, n, -1); run(20000); l[160] = 'b'; n = bm_text(l, 3, o); give(o, n, -1); CHECK(n_text == 2);
       run(20000); n = bm_text(l, 4, o); give(o, n, -1); CHECK(n_text == 2); }
+    /* a text whose acknowledgements are still to come (its pop-up waits for them, pager_tx.c): the link's, then the TMS one; not
+       for the answer to that one */
+    reset(); n = bm_text("popup", 5, o); CHECK(!ds_answering()); give(o, n, -1); CHECK(n_text == 1 && text_ans && ds_answering()); run(1000); CHECK(nsent == 1 && ds_answering());
+    for (i = 0; ds_answering() && i < 100; i++) run(100); printf("pop-up %d ms after the text\n", 1000 + i * 100); CHECK(nsent == 2 && tx[0].st == TX_WAIT && i < 40);
+    reset(); ds_rx(now, ME, 2, 1, o[0].dt, o[0].b); CHECK(ds_answering());
+    reset(); refuse = 1; ds_send(now, BM, "x", 1); run(1000); CHECK(ds_busy() && !ds_answering()); refuse = 0;     /* the channel is in use */
+    /* none wanted (the other band, unconfirmed data): shown at once */
+    reset(); for (i = 0; i < n; i++) { now += 60; ds_rx(now, ME, 6, 0, o[i].dt, o[i].b); } CHECK(n_text == 1 && !text_ans);
     /* noise and damaged bursts: no crash, no text */
     reset(); n = bm_text("hello", 1, o);
     for (i = 0; i < 300000; i++) { ds_burst_t z = o[rand() % n]; for (j = rand() % 40; j > 0; j--) { k = rand() % 196; z.b[k >> 3] ^= (uint8_t)(0x80 >> (k & 7)); }

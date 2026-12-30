@@ -320,7 +320,26 @@ void ds_log(uint32_t now, int ev, uint32_t a)
     sms_log.n++;
 }
 #endif
-void ds_text(uint32_t src, const char *t, int n) { sms_show(src, t, n, 0); }
+/* no message pop-up while our own data key-ups go out: they would close it (ui.c popup_release). For the due ones HOLD_MS at
+   most (a busy channel, nobody answers), but never while the radio transmits */
+#define HOLD_MS 10000u
+static volatile uint8_t sms_hold;               /* set and cleared in the DSP-control task */
+static uint32_t hold_t;
+int sms_held(void) { return sms_hold; }         /* UI task */
+int sms_keyup(void) { return sms_hold && !PTT_HELD(); }        /* UI task, at a PTT press: ours, not the user's */
+static void hold(void) { if (!sms_hold) { hold_t = DSP_MS; sms_hold = 1; } __asm__ volatile("" ::: "memory"); }
+void ds_text(uint32_t src, const char *t, int n)
+{
+    if (ds_answering()) hold();                 /* before the text is in the queue */
+    sms_show(src, t, n, 0);
+}
+static void hold_tick(void)
+{
+    if (!sms_hold || TXING(1) || TXING(2) || PTT_HELD() || (pj_dmr && pj_state == PJ_KEYED)) return;
+    if (ds_answering() && DSP_MS - hold_t < HOLD_MS) return;
+    sms_hold = 0;
+    ui_wake_dsp();
+}
 void ds_report(uint32_t dst, int ok)
 {
     sms_busy = 0; air_wait = 0;
@@ -436,7 +455,7 @@ static void hand_tick(void)
 static void tick_ask(void)                      /* 0 first: a request the UI task makes meanwhile stays */
 {
     DSP_TICK = 0;
-    if (sms_new || ds_busy() || hand || bcn_key_req || bcn_man) DSP_TICK = 1;
+    if (sms_new || ds_busy() || sms_hold || hand || bcn_key_req || bcn_man) DSP_TICK = 1;
     else if (bcn_wanted()) DSP_TICK = bcn_st || bcn_air ? 1 : 2;
 }
 static void sms_tick(void)
@@ -457,6 +476,7 @@ static void sms_tick(void)
         }
     }
     ds_tick(DSP_MS, DMR_ON() ? TXCFG[3] : 0);
+    hold_tick();
     bcn_tick(DSP_MS);
     tick_ask();
 }
@@ -605,6 +625,7 @@ void pager_dsp(const volatile uint8_t *d)
         if (pj_state == PJ_ARMED && (OP_BAND & 1) == pj_band && !TXING(1) && !TXING(2) && (!pj_fm || BAND_CLASS(pj_band) == 0)) {
             if (KEYREC_PTT) inject_ptt(0);      /* key record still "pressed" (a TOT): resync, as mmdvm.c */
             PJ[PJ_KEYMARK] = pj_seq;            /* this key-up is the page (any other one is not) */
+            if (pj_dmr) { hold(); DSP_TICK = 1; }
             inject_ptt(1);
             pj_state = PJ_KEYED;
         }

@@ -1072,7 +1072,37 @@ static uint8_t *ui_msg(uint32_t event, uint32_t len)
 #define LIST_READ    ((void (*)(uint8_t *, uint32_t))0xc007ca55u)                /* rec, slot */
 #define LIST_DEL     ((int (*)(uint32_t))0xc007ca65u)          /* slot: unread / icon / index / count, as the list's delete */
 
-static void msg_popup(const uint8_t *rec, uint8_t kind)   /* 6 "nM" new message, 8 "oM" other message */
+/* the stock's message pop-up: its record as posted (in the layout of a list record), its state byte (0 = closed, 2 = open
+   over the main screen, with its own key table; 1 = inside a menu, whose keys stay), what is shown (5 = a message), the kind */
+#define POPUP_REC    ((const uint8_t *)0xC235B80Cu)
+#define POPUP(i)     (((const volatile uint8_t *)0xC235DE55u)[i])
+/* A key-up closes an open pop-up: the pop-up's own PTT handler (c0051422). That cannot be left out: its key table has no
+   handler for the release of PTT, the transmitter would stay on. So a received text's pop-up and beep wait until our
+   acknowledgements are out (pager_tx.c sms_held), and a message pop-up that a data key-up of ours closes comes back after it.
+   The text is in the list at once. */
+int sms_held(void), sms_keyup(void);                     /* pager_tx.c */
+static uint8_t held_rec[0x80] __attribute__((aligned(4)));
+static uint8_t held_kind, held_text;                     /* UI task: held_rec waits for its pop-up (0 = nothing); a new text, with beep */
+/* bl @ c0051428 (c0050970, Makefile), UI task: PTT closes the pop-up */
+void popup_ptt(void)
+{
+    int i;
+    if (sms_keyup() && !held_kind && POPUP(0) == 2 && POPUP(1) == 5) {
+        for (i = 0; i < 0x80; i++) held_rec[i] = POPUP_REC[i];
+        held_kind = POPUP(2); held_text = 0;
+    }
+    ((void (*)(void))0xc0050971u)();
+}
+/* each "nM" pop-up moves the list screen's cursor by one, for the new entry on top. bl @ c005089a (c005b36e, Makefile) -> here:
+   not again for a pop-up whose entry was counted before (held, or shown a second time) */
+#define LIST_MOVED   ((void (*)(uint32_t))0xc005b36fu)
+static uint8_t pop_counted;                              /* such pop-ups on their way; UI task */
+void popup_moved(uint32_t kind)
+{
+    if (kind == 6 && pop_counted) { pop_counted--; return; }
+    LIST_MOVED(kind);
+}
+static int msg_popup(const uint8_t *rec, uint8_t kind)   /* 6 "nM" new message, 8 "oM" other message; 1 = posted */
 {
     uint8_t *q;
     int i;
@@ -1085,12 +1115,35 @@ static void msg_popup(const uint8_t *rec, uint8_t kind)   /* 6 "nM" new message,
         for (i = 0; i < 0x43; i++) pl[17 + i] = rec[0x21 + i];
         msg_put(0x1a, q);
     }
+    return q != 0;
+}
+static void msg_beep(void)                               /* "new message" beep 0x24 (honours APRS RX Beep) */
+{
+    uint8_t *b;
+    if (RADIO_BUSY()) return;
+    b = msg_get(0x10, 4 + 0xc, 1);
+    if (b) {
+        *(uint16_t *)b = 0x10; *(uint16_t *)(b + 2) = 0xd; *(uint32_t *)(b + 4) = 0xd10001u;
+        *(uint16_t *)(b + 8) = 0; *(uint16_t *)(b + 10) = 4;
+        b[0xc] = 0x24; b[0xd] = b[0xe] = b[0xf] = 0;
+        msg_put(0xd, b);
+    }
+}
+static void popup_release(void)                          /* UI task: what waited for the end of our key-ups */
+{
+    if (sms_held() || msg_room(0x1a) < 256u) return;
+    if (!held_kind) return;
+    if (held_text || !POPUP(0)) {                        /* one that comes back does not cover a newer one */
+        if (msg_popup(held_rec, held_kind) && held_kind == 6) pop_counted++;
+        if (held_text) msg_beep();
+    }
+    held_kind = 0;
 }
 
 /* a received message {sender (up to 9 chars), text} -> list entry, envelope icon, pop-up "nM", beep. other: a page for
    somebody else (662 Monitor): only the pop-up, as the stock "oM" (other message). Not in the list: it holds 100 entries
-   and never drops an unread one; and only the "nM" pop-up (kind 6) moves the list screen's cursor (c005b36e) */
-static void msg_to_aprs(const char *from, int fl, const char *txt, int n, int other)
+   and never drops an unread one; and only the "nM" pop-up (kind 6) moves the list screen's cursor (c005b36e). hold: pop-up and beep later (popup_release) */
+static void msg_to_aprs(const char *from, int fl, const char *txt, int n, int other, int hold)
 {
     static uint8_t rec[0x80] __attribute__((aligned(4)));
     uint8_t *q;
@@ -1119,17 +1172,15 @@ static void msg_to_aprs(const char *from, int fl, const char *txt, int n, int ot
             msg_put(0x1a, q);
         }
     }
-    msg_popup(rec, other ? 8 : 6);
     arm_trail(0x42, (uint32_t)n, (uint32_t)other);
-    if (!other && !RADIO_BUSY()) {                         /* "new message" beep 0x24 (honours APRS RX Beep) */
-        uint8_t *b = msg_get(0x10, 4 + 0xc, 1);
-        if (b) {
-            *(uint16_t *)b = 0x10; *(uint16_t *)(b + 2) = 0xd; *(uint32_t *)(b + 4) = 0xd10001u;
-            *(uint16_t *)(b + 8) = 0; *(uint16_t *)(b + 10) = 4;
-            b[0xc] = 0x24; b[0xd] = b[0xe] = b[0xf] = 0;
-            msg_put(0xd, b);
-        }
+    if (hold) {                                          /* the last one held is shown: of a long text its start */
+        for (i = 0; i < 0x80; i++) held_rec[i] = rec[i];
+        held_kind = 6; held_text = 1;
+        LIST_MOVED(6);
+        return;
     }
+    msg_popup(rec, other ? 8 : 6);
+    if (!other) msg_beep();
 }
 /* UI task: a page we sent has no entry in the list (pager_tx.c): a pop-up like another station's message, no beep */
 void list_full_note(const char to[9])
@@ -1191,7 +1242,7 @@ static void page_to_aprs(uint32_t ric, int func, const char *t, int n, int other
     func &= 3;
     f = put_s(f, !func ? "PG" : ric > 999999u ? "P" : ric < 10u ? "PG0" : "PG"); f = put_dec(f, ric);
     if (func) *f++ = (char)('A' + func);
-    msg_to_aprs(from, (int)(f - from), t, n, other);
+    msg_to_aprs(from, (int)(f - from), t, n, other, 0);
 }
 
 /* ---- DAPNET Skyper rubrics and time (src/arm/dapnet.c, menus 662..667) ----
@@ -1239,7 +1290,7 @@ static void rubric_news(int r, int slot, const char *txt, int n, int other)     
     for (i = 0; i < n && p < t + sizeof t; i++) *p++ = txt[i];
     len = (int)(p - t);
     h = text_hash(t, len);
-    if (other) { if (!news_popped(r, slot, h)) msg_to_aprs(from, fl, t, len, 1); return; }
+    if (other) { if (!news_popped(r, slot, h)) msg_to_aprs(from, fl, t, len, 1, 0); return; }
     if (rb_hash[r][slot] == h) return;                   /* the same news again */
     for (i = 0; i < LIST_CNT && i < 100 && LIST_IDX[i] != 0xFF; i++) {   /* the entry of this rubric slot */
         LIST_READ(rec, LIST_IDX[i]);
@@ -1257,7 +1308,7 @@ static void rubric_news(int r, int slot, const char *txt, int n, int other)     
     }
     rb_hash[r][slot] = h;
     if (found >= 0) LIST_DEL((uint32_t)found);
-    msg_to_aprs(from, fl, t, len, 0);
+    msg_to_aprs(from, fl, t, len, 0, 0);
 }
 /* UI task (pghot.c ui_loop_tick, after every message) */
 void pager_ui_note(void);                               /* pager_tx.c */
@@ -1278,12 +1329,13 @@ void ui_queue_run(void)
         else if (uq[k].kind == UQ_SMS || uq[k].kind == UQ_SMSBAD) {
             char from[12], *f = put_s(from, uq[k].ric > 9999999u ? "D" : "DM");
             f = put_dec(f, uq[k].ric);
-            msg_to_aprs(from, (int)(f - from), uq[k].t, uq[k].len, uq[k].kind == UQ_SMSBAD);
+            msg_to_aprs(from, (int)(f - from), uq[k].t, uq[k].len, uq[k].kind == UQ_SMSBAD, uq[k].kind == UQ_SMS && sms_held());
         }
         else TIME_SET((const uint8_t *)uq[k].t);
         __asm__ volatile("" ::: "memory");               /* done with the entry */
         uq_rd++;
     }
+    popup_release();
 }
 static void dapnet_page(int *shown)
 {

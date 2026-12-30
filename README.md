@@ -367,7 +367,7 @@ timeslot it waits for a pause, up to 2 minutes, and goes out by itself (a call o
 as sent (`*`) from the start.
 - **BrandMeister:** `DM262993` is its text service; it answers, for example, to the text `echo`. Set your SMS options in
   SelfCare. Which services exist depends on the network.
-- **Receiving:** texts to your DMR ID (993) come into the message list, with pop-up and beep, sender `DM<ID>`. Texts longer than
+- **Receiving:** texts to your DMR ID (993) come into the message list, with pop-up and beep (these two after the radio has sent its acknowledgements, usually a few seconds later), sender `DM<ID>`. Texts longer than
   a list entry come as several (`1/2 …`); at most 160 characters are kept, and a text that was cut ends in `...`. Besides TMS the radio reads the ETSI formats (IP text on port 5016, short
   data). Umlauts are written out (`ä` as `ae`), other special characters as `?`.
 - **The radio confirms every text to your ID by itself, so it transmits briefly without PTT**, on the operating band only. A
@@ -874,7 +874,7 @@ programming mode, with a power-cycle in between. The order doesn't matter.
    make flash-arm PORT=/dev/cu.usbmodemXXXX
    ```
 4. Turn the radio off, then **on normally**. You should see the 0xD74 power-on logo, and
-   **Menu → Configuration → System → 991 Version** should show **V2.15**.
+   **Menu → Configuration → System → 991 Version** should show **V2.16**.
 
 Notes:
 - **The bootloader is never touched.** The flasher refuses to write below flash `0x00200000`. Whatever goes wrong
@@ -887,7 +887,7 @@ Notes:
   .venv/bin/python tools/thd74flash.py flashseg --port … --segment DATA_00E0 --image re/v111/02_DATA_00E0_00e00000.bin --execute
   .venv/bin/python tools/thd74flash.py flashstock --port … --firmware re/v111/00_FIRMWARE_00200000.bin --execute
   ```
-- **The version in programming mode** shows 0xD74's version (V2.15). CAT `FV` keeps answering V1.11, so
+- **The version in programming mode** shows 0xD74's version (V2.16). CAT `FV` keeps answering V1.11, so
   Kenwood's PC programming software still recognises the radio.
 
 ## Troubleshooting

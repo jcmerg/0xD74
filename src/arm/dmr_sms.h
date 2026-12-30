@@ -18,6 +18,9 @@ void ds_rx(uint32_t now, uint32_t me, int ch, int ans, int dt, const uint8_t b[2
 void ds_tick(uint32_t now, uint32_t me);
 /* something is under way or due: ds_tick must go on being called */
 int  ds_busy(void);
+/* a key-up of ours is to be expected at once: an acknowledgement is due or a packet on the air, or one is coming in. Not: another
+   try, when nobody answers, and a text of ours that waits for a free channel */
+int  ds_answering(void);
 /* send a text: 0 = queued, 1 = one is still on its way */
 int  ds_send(uint32_t now, uint32_t dst, const char *text, int n);
 /* the packet given to ds_air is over: 0 = it went out, DS_LATER = not begun (the user's PTT), else it failed */

@@ -480,6 +480,7 @@ void ds_rx(uint32_t now, uint32_t me, int ch, int ans, int dt, const uint8_t b[2
     if (rx.got >= rx.total || k == rx.total - 1) rx_end(now);
 }
 
+int ds_answering(void) { return rx.on || rsp.on || air || tx[0].st == TX_DUE; }
 int ds_busy(void) { return rx.on || rsp.on || air || tx[0].st || tx[1].st; }
 void ds_air_done(uint32_t now, int res)
 {
