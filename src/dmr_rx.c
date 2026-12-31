@@ -175,6 +175,43 @@ RX_SMALL static int cc_pass(dmr_rx_t *rx)
     return 0;
 }
 
+#if DMR_FEC
+/* one Hamming word of n bits, step apart; h[i] = syndrome of an error in bit i. 0 = clean, 1 = one bit corrected, -1 = no
+   single error explains it */
+RX_COLD static int ham_fix(unsigned char *m, int step, const unsigned char *h, int n)
+{
+    int i, s = 0;
+    for (i = 0; i < n; i++) if (m[i * step]) s ^= h[i];
+    if (!s) return 0;
+    for (i = 0; i < n; i++) if (h[i] == s) { m[i * step] ^= 1; return 1; }
+    return -1;
+}
+
+/* the embedded LC's rows and columns, repaired: single errors by the rows' Hamming(16,11,4), a double one in one row by
+   the two columns that do not add up. 0 = not repairable */
+RX_COLD static int emb_repair(unsigned char r[128])
+{
+    /* columns of the parity equations in emb_lc, first equation = bit 0 */
+    static const unsigned char h[16] = { 25, 11, 31, 7, 14, 21, 26, 13, 19, 22, 28, 1, 2, 4, 8, 16 };
+    int i, k, bad = -1, n = 0, c[16];
+    for (i = 0; i < 7; i++)
+        if (ham_fix(r + 16 * i, 1, h, 16) < 0) { if (bad >= 0) return 0; bad = i; }
+    for (i = 0; i < 16; i++) {
+        int p = 0;
+        for (k = 0; k < 128; k += 16) p ^= r[i + k];
+        if (p) c[n++] = i;
+    }
+    if (bad >= 0) {
+        if (n != 2) return 0;
+        r[16 * bad + c[0]] ^= 1; r[16 * bad + c[1]] ^= 1;
+        return ham_fix(r + 16 * bad, 1, h, 16) == 0;
+    }
+    if (n > DMR_FEC_ROW7) return 0;                  /* errors in row 7 itself, the parity row */
+    for (i = 0; i < n; i++) r[112 + c[i]] ^= 1;
+    return 1;
+}
+#endif
+
 /* the full embedded LC (ETSI TS 102 361-1 B.2.1): 128 bits column-wise into 8 rows of 16, rows 0..6 Hamming
    (16,11,4), row 7 column parity; 72 LC bits + a 5-bit checksum (sum of the 9 LC bytes mod 31). Errored words are
    rejected, as the header LCs are. Only voice LCs (FLCO 0 group, 3 private) go out: talker alias / GPS do not */
@@ -186,6 +223,9 @@ RX_COLD static void emb_lc(dmr_rx_t *rx, int s, uint32_t ts)
     unsigned char r[128], by[9];
     unsigned i, b = 0, k, sum = 0, crc = 0;
     for (i = 0; i < 128; i++) { r[b] = rx->emb[s][i]; b += 16; if (b > 127) b -= 127; }
+#if DMR_FEC
+    if (!emb_repair(r)) { rx->n_elc_bad++; return; }
+#endif
     for (i = 0; i < 112; i += 16)
         for (k = 0; k < 5; k++) {
             unsigned j, p = r[i + 11 + k];
@@ -347,12 +387,52 @@ static unsigned gmul(unsigned a, unsigned b) { return (a && b) ? gf_exp[gf_log[a
 
 static unsigned char s_bits[216] RX_COLDDATA;
 
+#if DMR_FEC
+/* BPTC(196,96): 13 rows of 15 after an unused bit; rows 0-8 Hamming(15,11), columns Hamming(13,9) (arm/dmr_sms.c).
+   1 = every word fits */
+RX_COLD static int bptc_repair(unsigned char m[196])
+{
+    static const unsigned char h[15] = { 9, 11, 15, 7, 14, 5, 10, 13, 3, 6, 12, 1, 2, 4, 8 };
+    int k, c, r, ok = 0;
+    for (k = 0; k < 4 && !ok; k++) {
+        ok = 1;
+        for (c = 0; c < 15; c++) ok &= !ham_fix(m + 1 + c, 15, h + 2, 13);
+        for (r = 0; r < 9; r++) ok &= !ham_fix(m + 1 + r * 15, 1, h, 15);
+    }
+    return ok;
+}
+#endif
+
+#if defined(DBG_FECBENCH) && DMR_FEC
+/* cycles: case 0 = BPTC with nothing wrong, 1 = BPTC with errors in several passes, 2 = embedded LC with one error a row */
+RX_COLD uint32_t dmr_bench(int c, uint32_t (*tsc)(void))
+{
+    static unsigned char m[196] RX_COLDDATA;
+    uint32_t t;
+    int i;
+    for (i = 0; i < 196; i++) m[i] = 0;
+    if (c == 1) for (i = 0; i < 9; i++) { m[1 + i * 15 + i] = 1; m[1 + i * 15 + (i * 7 + 3) % 15] = 1; }
+    if (c == 2) for (i = 0; i < 7; i++) m[16 * i + 15 - i] = 1;
+    t = tsc();
+    if (c == 2) emb_repair(m); else bptc_repair(m);
+    return tsc() - t;
+}
+#endif
+
 RX_COLD static void decode_lc(dmr_rx_t *rx, const unsigned char *bits, int dt)
 {
     static const unsigned char ranges[9][2] = {{4,11},{16,26},{31,41},{46,56},{61,71},{76,86},{91,101},{106,116},{121,131}};
     unsigned char raw[196], by[12];
     int i, r, k = 0, j;
     for (i = 0; i < 98; i++) { raw[i] = bits[i]; raw[98 + i] = bits[118 + i]; }
+#if DMR_FEC
+    {
+        static unsigned char m[196] RX_COLDDATA;
+        for (i = 0; i < 196; i++) m[i] = raw[bptc_idx[i]];
+        bptc_repair(m);                              /* the RS check below decides */
+        for (i = 0; i < 196; i++) raw[bptc_idx[i]] = m[i];
+    }
+#endif
     for (i = 0; i < 12; i++) by[i] = 0;
     for (r = 0; r < 9; r++)
         for (i = ranges[r][0]; i <= ranges[r][1]; i++, k++)

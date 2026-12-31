@@ -302,6 +302,14 @@ def main():
             print(f'  mem @{t:7.2f}s: L2 4 KB {a} cycles')
         if k == 0x56 and a:
             print(f'  xe @{t:7.2f}s: frames {a}, input frames dropped {b}, most steps a frame {c}')
+        if k == 0x8F:   # measurement build: why a receiver stands still
+            print(f'  state @{t:7.2f}s: DSP up {a / 2000:.0f} s, asleep {(b & 0xFFFF) / 40:.0f} % of the last 2 s (now {b >> 16 & 1}, receivers held {b >> 17 & 1}), '
+                  f'squelched A {(c & 0xFFFF) / 40:.0f} % B {(c >> 16) / 40:.0f} %')
+        if 0x80 <= k <= 0x8A and c and t == max(h[0] for h in hwsnap if h[1] == k):   # measurement build (make dsp FECBENCH=1)
+            kn = ['YSF soft FICH', 'YSF soft header', 'YSF hard FICH (old)', 'YSF hard header (old)', 'YSF frame: slice + soft bits',
+                  'P25 RS, 6 wrong', 'P25 RS, 4 erased + 4 wrong', 'P25 RS, clean', 'DMR BPTC, clean', 'DMR BPTC, errors',
+                  'DMR embedded LC'][k - 0x80]
+            print(f'  fec @{t:7.2f}s: {kn:28s} last {a:6d} worst {b:6d} cycles of 139205, runs {c >> 8}')
         if k == 0x40:   # debug build -DDBG_PROF
             print(f'  prof @{t:7.2f}s mean cycles: inj_update {a}, ann_poll {b}, tail {c}')
         if k == 0x41:

@@ -4,6 +4,9 @@
 #include "ysf_rx.h"
 #include "golay24.h"
 #include "vocoder/imbe.h"
+#if YSF_SOFT
+#include "k5.h"
+#endif
 #ifdef YSF_TRACE
 #include <stdio.h>
 #define TRACE(...) printf(__VA_ARGS__)
@@ -67,6 +70,56 @@ static int crc_ok(const uint8_t *p, int n)
     return p[n - 2] == (uint8_t)(c >> 8) && p[n - 1] == (uint8_t)c;
 }
 
+#if YSF_SOFT
+/* ---------------- soft-decision Viterbi (k5.c, as NXDN and M17) ---------------- */
+static uint8_t vsoft[360], vbits[180];
+
+/* slopes of the soft bits (k5_soft) */
+#ifndef YSF_SL_H
+#define YSF_SL_H 1.5f
+#define YSF_SL_L 1.4f
+#endif
+
+/* pair i of the interleaver is symbol i / cols + 20 * (i % cols) of the field. The field starts at symbol first after
+   the sync and has span symbols in each 72-symbol block of the payload (span 0: contiguous) */
+YSF_COLD static void vit_soft(const ysf_rx_t *y, int first, int span, int cols, int pairs, uint8_t *out, int nbits)
+{
+    const uint8_t *restrict sp = y->soft + 2 * first;
+    uint8_t *restrict vp = vsoft;
+    int c, i, k, n = 0, left = span;                 /* n = symbol of the field, left = until its block's end */
+    k5_touch(vsoft, 2 * pairs);
+    for (c = 0; c < cols; c++)
+        for (i = c; i < pairs; i += cols) {          /* pairs = 20 * cols */
+            vp[2 * i] = sp[2 * n]; vp[2 * i + 1] = sp[2 * n + 1];
+            n++;
+            if (span && --left == 0) { left = span; n += 72 - span; }
+        }
+    k5_decode(vsoft, pairs, vbits, nbits);
+    for (i = 0; i < nbits >> 3; i++) {               /* nbits: whole bytes */
+        unsigned v = 0;
+        for (k = 0; k < 8; k++) v = v << 1 | vbits[8 * i + k];
+        out[i] = (uint8_t)v;
+    }
+}
+
+/* the frame's symbols after the sync: hard dibits, packed, and soft bits. Two loops that the DSP can run in parallel */
+YSF_COLD static void slice_soft(const float *restrict sv, float c, float ig, uint8_t *restrict bytes, uint8_t *restrict soft)
+{
+    static uint8_t dib[YSF_SYMS - YSF_SYNC_SYMS];
+    uint8_t *restrict dp = dib;
+    int k;
+    k5_touch(dib, sizeof dib); k5_touch(soft, 2 * (YSF_SYMS - YSF_SYNC_SYMS)); k5_touch(bytes, (YSF_SYMS - YSF_SYNC_SYMS) / 4);
+    for (k = 0; k < YSF_SYMS - YSF_SYNC_SYMS; k++) {
+        float v = (sv[k] - c) * ig;
+        dp[k] = (uint8_t)((v < 0.0f) << 1 | ((v >= 2.0f) | (v < -2.0f)));      /* slice_dibit */
+        soft[2 * k] = (uint8_t)k5_soft_h(v, YSF_SL_H);
+        soft[2 * k + 1] = (uint8_t)k5_soft_l(v, YSF_SL_L);
+    }
+    for (k = 0; k < (YSF_SYMS - YSF_SYNC_SYMS) / 4; k++)
+        bytes[k] = (uint8_t)(dp[4 * k] << 6 | dp[4 * k + 1] << 4 | dp[4 * k + 2] << 2 | dp[4 * k + 3]);
+}
+#endif
+#if !YSF_SOFT || defined(DBG_FECBENCH)
 /* ---------------- Viterbi K=5 r=1/2 (g1 = 1+D3+D4, g2 = 1+D1+D2+D4), as MMDVM ---------------- */
 static uint16_t vm_a[16], vm_b[16], *vm_old, *vm_new;
 static uint16_t vdec[180];
@@ -126,6 +179,28 @@ static void vit_run(const uint8_t *src, int cols, int pairs)
     }
 }
 
+#endif
+
+#if defined(DBG_FECBENCH) && YSF_SOFT
+/* cycles: case 0 = soft FICH, 1 = soft header DCH, 2 = the hard decoder's FICH, 3 = its header DCH, 4 = a frame sliced, with its soft bits */
+YSF_COLD uint32_t ysf_bench(const ysf_rx_t *y, int c, uint32_t (*tsc)(void))
+{
+#ifdef __TMS320C6X__
+    static uint8_t sb[2 * (YSF_SYMS - YSF_SYNC_SYMS)] __attribute__((section(".ddrbss")));
+#else
+    static uint8_t sb[2 * (YSF_SYMS - YSF_SYNC_SYMS)];
+#endif
+    uint8_t out[24], fb[115];
+    uint32_t t = tsc();
+    if (c == 0) vit_soft(y, 0, 0, 5, 100, out, 96);
+    else if (c == 1) vit_soft(y, 100, 36, 9, 180, out, 176);
+    else if (c == 2) { vit_run(y->frame + 5, 5, 100); vit_chainback(out, 96); }
+    else if (c == 3) { vit_run(y->frame + 5, 9, 180); vit_chainback(out, 176); }
+    else slice_soft(y->sv, 0.0f, 0.001f, fb, sb);
+    return tsc() - t;
+}
+#endif
+
 /* ---------------- frame decode ---------------- */
 
 YSF_COLD static int decode_fich(ysf_rx_t *y)
@@ -134,8 +209,12 @@ YSF_COLD static int decode_fich(ysf_rx_t *y)
     int errs = 0, i;
     unsigned b0, b1, b2, b3;
     for (i = 0; i < 13; i++) out[i] = 0;
+#if YSF_SOFT
+    vit_soft(y, 0, 0, 5, 100, out, 96);
+#else
     vit_run(y->frame + 5, 5, 100);
     vit_chainback(out, 96);
+#endif
     b0 = golay24_decode(out + 0, &errs);
     b1 = golay24_decode(out + 3, &errs);
     b2 = golay24_decode(out + 6, &errs);
@@ -152,12 +231,18 @@ YSF_COLD static int decode_fich(ysf_rx_t *y)
 /* header / terminator: CSD1 = dest(10) + src(10) */
 YSF_COLD static int decode_hdr_dch(ysf_rx_t *y)
 {
-    uint8_t dch[45], out[23];
-    int i, k;
+    uint8_t out[23];
+    int i;
+#if YSF_SOFT
+    vit_soft(y, 100, 36, 9, 180, out, 176);
+#else
+    uint8_t dch[45];
+    int k;
     for (i = 0; i < 5; i++) for (k = 0; k < 9; k++) dch[i * 9 + k] = y->frame[30 + i * 18 + k];
     for (i = 0; i < 23; i++) out[i] = 0;
     vit_run(dch, 9, 180);
     vit_chainback(out, 176);
+#endif
     if (!crc_ok(out, 22)) return 0;
     for (i = 0; i < 20; i++) out[i] ^= whitening[i];
     for (i = 0; i < 10; i++) { y->dst[i] = (char)out[i]; y->src[i] = (char)out[10 + i]; }
@@ -167,12 +252,18 @@ YSF_COLD static int decode_hdr_dch(ysf_rx_t *y)
 /* V/D mode 2 data channel: 10 bytes (fn 0 = dest, 1 = src, ...) */
 YSF_COLD static int decode_vd2_dch(ysf_rx_t *y, uint8_t out10[10])
 {
-    uint8_t dch[25], out[13];
-    int i, k;
+    uint8_t out[13];
+    int i;
+#if YSF_SOFT
+    vit_soft(y, 100, 20, 5, 100, out, 96);
+#else
+    uint8_t dch[25];
+    int k;
     for (i = 0; i < 5; i++) for (k = 0; k < 5; k++) dch[i * 5 + k] = y->frame[30 + i * 18 + k];
     for (i = 0; i < 13; i++) out[i] = 0;
     vit_run(dch, 5, 100);
     vit_chainback(out, 96);
+#endif
     if (!crc_ok(out, 12)) return 0;
     for (i = 0; i < 10; i++) out10[i] = out[i] ^ whitening[i];
     return 1;
@@ -330,10 +421,14 @@ YSF_COLD static void service_fich(ysf_rx_t *y)
     level_refit(y);
     ig = 1.0f / ls_g;
     for (k = 0; k < 5; k++) y->frame[k] = ysf_sync_bytes[k];
+#if YSF_SOFT
+    slice_soft(y->sv, ls_c, ig, y->frame + 5, y->soft);
+#else
     for (k = 0; k < YSF_SYMS - YSF_SYNC_SYMS; k++) {
         int d = slice_dibit((y->sv[k] - ls_c) * ig), bit = 2 * (k + YSF_SYNC_SYMS);
         wr(y->frame, bit, d >> 1); wr(y->frame, bit + 1, d & 1);
     }
+#endif
     TRACE("frame ts %u g %.1f c %.1f -> refit g %.1f c %.1f ", y->ready_ts, y->g, y->c, ls_g, ls_c);
     y->stage = 3;                          /* the FICH decode in the next slice: each half ~40k cycles */
 }

@@ -15,6 +15,15 @@
 #define DMR_MAXPEND    16
 #define DMR_MAXAUX     3             /* extra sync patterns (other 4800 sym/s modes: YSF, M17, P25) */
 
+/* 1 = the link control's bit errors are repaired with its Hamming codes. Off: host experiment (test/rx_gain_test.c),
+   its cost on the DSP is not measured */
+#ifndef DMR_FEC
+#define DMR_FEC 0
+#endif
+#ifndef DMR_FEC_ROW7
+#define DMR_FEC_ROW7 1               /* wrong bits tolerated in the embedded LC's parity row */
+#endif
+
 #define DMR_YAT(rx, tt) ((rx)->y[(uint32_t)(tt) & (DMR_RB - 1)])
 
 typedef void (*dmr_voice_cb)(void *ctx, char ambe_fr[4][24], int burst /*0=A..5=F*/, int frame /*0..2*/);

@@ -96,14 +96,11 @@ void m17_rx_block(m17_rx_t *m)
 }
 
 /* ---------------- decode ---------------- */
-static void sym_soft(float v, uint8_t *hi, uint8_t *lo)
-{
-    float a = v < 0 ? -v : v;
-    float h = (float)K5_ERASE * (1.0f - 0.5f * v);
-    float l = (float)K5_ERASE * (1.0f + (a - 2.0f));
-    *hi = (uint8_t)(h <= 0 ? 0 : h >= (float)K5_Q ? K5_Q : (int)(h + 0.5f));
-    *lo = (uint8_t)(l <= 0 ? 0 : l >= (float)K5_Q ? K5_Q : (int)(l + 0.5f));
-}
+/* slopes of the soft bits (k5_soft) */
+#ifndef M17_SL_H
+#define M17_SL_H 1.5f
+#define M17_SL_L 1.4f
+#endif
 
 static uint8_t db[244];
 #ifndef M17_VIT_CHUNK
@@ -127,7 +124,7 @@ static void str_end(m17_rx_t *m)
 M17_COLD static void set_call(m17_rx_t *m, int kind)
 {
     uint16_t type = (uint16_t)(m->lsf.type[0] << 8 | m->lsf.type[1]);
-    m17_call_decode(m->lsf.src, m->src);
+    m17_call_decode(m17_caller(&m->lsf), m->src);
     m17_call_decode(m->lsf.dst, m->dst);
     m->in_call = 1;
     if (kind == 1) m->n_late++;
@@ -150,9 +147,11 @@ M17_COLD static void service_frame(m17_rx_t *m)
     m->kind = lsf ? 0 : 1;
     gn = lsf ? m->fg : -m->fg;
     ig = 1.0f / gn;
+    k5_touch(m->t3, sizeof m->t3);
     for (k = 0; k < M17_PLD_SYMS; k++) {
         uint8_t hi, lo;
-        sym_soft((m->sv[k] - m->fc) * ig, &hi, &lo);
+        float v = (m->sv[k] - m->fc) * ig;
+        hi = (uint8_t)k5_soft_h(v, M17_SL_H); lo = (uint8_t)k5_soft_l(v, M17_SL_L);
         if (m17_rand_bit(2 * k)) hi = (uint8_t)(K5_Q - hi);
         if (m17_rand_bit(2 * k + 1)) lo = (uint8_t)(K5_Q - lo);
         m->t3[m17_intrl(2 * k)] = hi;
@@ -175,9 +174,11 @@ M17_COLD static void service_frame(m17_rx_t *m)
         /* collect the chunk even when doubtful: the rebuilt LSF must still pass its CRC-16 */
         for (k = 0; k < 5; k++) m->lich_buf[cnt * 5 + k] = l6[k];
         m->lich_mask |= 1 << cnt;
-        if (m->lich_mask == 0x3F && !m->in_call) {
+        if (m->lich_mask == 0x3F) {                      /* in a call: only for the caller's name, if the LSF had none in META */
             m17_lsf_t *l = (m17_lsf_t *)m->lich_buf;
-            if (m17_lsf_crc_ok(l)) { m->lsf = *l; m->pol = m->fg > 0 ? -1 : 1; set_call(m, 1); }
+            if ((!m->in_call || (!m17_has_ecd(&m->lsf) && m17_has_ecd(l))) && m17_lsf_crc_ok(l)) {
+                m->lsf = *l; m->pol = m->fg > 0 ? -1 : 1; set_call(m, 1);
+            }
             m->lich_mask = 0;
         }
         if (!m->in_call && errs > 2) { m->stage = 0; m->n_drop++; return; }   /* random words pass 4 Golay checks

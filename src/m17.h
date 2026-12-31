@@ -22,6 +22,8 @@
 
 #define M17_TYPE_VOICE_3200 0x0005u   /* stream, voice (Codec2 3200), no encryption, CAN 0 */
 #define M17_TYPE_GNSS       0x0020u   /* META holds a GNSS record (bits 5-6 = 1) */
+#define M17_TYPE_ECD        0x0040u   /* META holds extended callsign data (bits 5-6 = 2) */
+#define M17_TYPE_META_MASK  0x0078u   /* META type and encryption (bits 3-4; with one, bits 5-6 mean its key length) */
 
 typedef struct {                  /* link setup data, as on air (big-endian fields) */
     uint8_t dst[6], src[6], type[2], meta[14], crc[2];
@@ -42,6 +44,9 @@ int      m17_lich_decode(const uint8_t bits96[96], uint8_t out6[6], int *errs);
 /* callsigns: base-40, 6 bytes big-endian; out >= 10 chars ("@ALL" for broadcast, "" if reserved) */
 void     m17_call_decode(const uint8_t in6[6], char *out);
 int      m17_call_encode(const char *in, uint8_t out6[6]);       /* 0 ok, -1 invalid */
+/* who talks (6 bytes, base-40): a hotspot or repeater puts its own callsign into src and the caller's into META */
+int      m17_has_ecd(const m17_lsf_t *l);
+const uint8_t *m17_caller(const m17_lsf_t *l);
 
 static inline int m17_intrl(int i) { return (int)((45u * (unsigned)i + 92u * (unsigned)i * (unsigned)i) % 368u); }
 int      m17_rand_bit(int i);                                     /* randomizer bit for type-4 bit i */

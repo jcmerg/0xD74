@@ -76,16 +76,17 @@ int main(int argc, char **argv)
     static int16_t all[48000 * 20];
     unsigned na = 0;
     int16_t b[24];
-    int blocks = 0, stopped = 0, fails = 0, ai = 1;
+    int blocks = 0, stopped = 0, fails = 0, ai = 1, ecd = 0;   /* ecd: 1 = caller in META, 2 = only after the LSF, 3 = encrypted, 4 = empty */
     double late = 0, zs = 0;
     while (ai < argc && argv[ai][0] == '-') {
         if (!strcmp(argv[ai], "-n") && ai + 1 < argc) { noise_rms = atof(argv[ai + 1]); ai += 2; }
         else if (!strcmp(argv[ai], "-late") && ai + 1 < argc) { late = atof(argv[ai + 1]); ai += 2; }
         else if (!strcmp(argv[ai], "-z") && ai + 1 < argc) { zs = atof(argv[ai + 1]); ai += 2; }
+        else if (!strcmp(argv[ai], "-e") && ai + 1 < argc) { ecd = atoi(argv[ai + 1]); ai += 2; }
         else if (!strcmp(argv[ai], "-i")) { invert = 1; ai++; }
         else if (!strcmp(argv[ai], "-1")) { one_stage = 1; ai++; }
         else if (!strcmp(argv[ai], "-c2") && ai + 1 < argc) { c2f = fopen(argv[ai + 1], "rb"); ai += 2; }
-        else { fprintf(stderr, "usage: m17_tx_test [-n noise] [-i] [-late s] [-z s] [baseband.wav]\n"); return 2; }
+        else { fprintf(stderr, "usage: m17_tx_test [-n noise] [-i] [-e 1..4] [-late s] [-z s] [baseband.wav]\n"); return 2; }
     }
     dmr_rx_init(&fe, 0, 0, 0); fe.dmr_off = 0;
     ysf_rx_init(&ys, &fe, 0, 0, 0);
@@ -103,12 +104,15 @@ int main(int argc, char **argv)
     m17_call_encode("N0CALL", tx.lsf.src);
     m17_call_encode("M17-672 E", tx.lsf.dst);
     tx.lsf.type[1] = M17_TYPE_VOICE_3200;
+    if (ecd && ecd != 2) tx.lsf.type[1] |= ecd == 3 ? M17_TYPE_ECD | 0x08 : M17_TYPE_ECD;
+    if (ecd == 1 || ecd == 3) m17_call_encode("K8WTL", tx.lsf.meta);
     tx.n_pre = 1; tx.amp = 8000.0f; tx.voice = vsrc;
     late_skip = (int)(late / 0.02);
     for (int i = 0; i < 400; i++) { memset(b, 0, sizeof b); rx_block(b); }
     m17_tx_start(&tx);
     for (;;) {
         if (!stopped && ns >= NV) { m17_tx_stop(&tx); stopped = 1; }
+        if (ecd == 2 && tx.n_frames == 3) { tx.lsf.type[1] |= M17_TYPE_ECD; m17_call_encode("K8WTL", tx.lsf.meta); m17_lsf_set_crc(&tx.lsf); }
         m17_tx_render(&tx, b, 24);
         if (na + 24 <= sizeof all / 2) { memcpy(all + na, b, sizeof b); na += 24; }
         rx_on = blocks * 24 / 48000.0 >= late;
@@ -124,7 +128,7 @@ int main(int argc, char **argv)
            mr.n_sync, mr.n_fly, mr.n_lsf_ok, mr.n_lsf_bad, mr.n_str, mr.n_lich_ok, mr.n_lich_bad, mr.n_drop, mr.n_late,
            mr.n_end, mr.n_vframes, mr.pol);
     printf("voice: %d of %d sent frames received exact (first match at %d)\n", nmatch, ns, first_ok);
-    if (strcmp(got_src, "N0CALL") || strcmp(got_dst, "M17-672 E")) { printf("FAIL: callsigns '%s' '%s'\n", got_src, got_dst); fails++; }
+    if (strcmp(got_src, ecd == 1 || ecd == 2 ? "K8WTL" : "N0CALL") || strcmp(got_dst, "M17-672 E")) { printf("FAIL: callsigns '%s' '%s'\n", got_src, got_dst); fails++; }
     if (noise_rms == 0 && late == 0) {
         if (mr.n_lsf_ok != 1 || mr.n_end != 1) { printf("FAIL: LSF / end\n"); fails++; }
         if (nmatch != ns) { printf("FAIL: voice\n"); fails++; }

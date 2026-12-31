@@ -243,16 +243,143 @@ P25_COLD static void decode_imbe(p25_rx_t *p, int k)
     if (p->voice_cb) p->voice_cb(p->ctx, d, errs);
 }
 
-/* LDU1 Link Control: hex words 0..11 (the RS parity words 12..23 are not checked) */
+#if P25_RS
+/* ---- RS(24,12,13) over GF(64), x^6 + x + 1, generator roots a^1..a^12 (the inverse of p25_tx.c rs_encode) ---- */
+static uint8_t gf_exp[126], gf_log[64];
+#ifndef RS_MAXW
+#define RS_MAXW 8                   /* words repaired in all */
+#define RS_MAXD 12                  /* 2 x errors + erasures */
+#endif
+#ifndef LC_EARLY
+#define LC_EARLY 0                  /* 1 = an LC whose Hamming words are clean does not wait for the parity words (~58 ms
+                                       sooner, but a word the Hamming code repaired wrongly shows a wrong ID) */
+#endif
+P25_COLD static void gf_init(void)
+{
+    int i, v = 1;
+    for (i = 0; i < 63; i++) {
+        gf_exp[i] = gf_exp[i + 63] = (uint8_t)v; gf_log[v] = (uint8_t)i;
+        v <<= 1; if (v & 64) v ^= 0x43;
+    }
+}
+static int gm(int a, int b) { return a && b ? gf_exp[gf_log[a] + gf_log[b]] : 0; }
+static int gdiv(int a, int b) { return a ? gf_exp[gf_log[a] + 63 - gf_log[b]] : 0; }
+
+P25_COLD static int rs_syndromes(const uint8_t w[24], uint8_t s[12])
+{
+    int i, j, any = 0;
+    for (i = 0; i < 12; i++) {
+        int v = 0;
+        for (j = 0; j < 24; j++) v = (v ? gf_exp[gf_log[v] + i + 1] : 0) ^ w[j];
+        s[i] = (uint8_t)v; any |= v;
+    }
+    return any;
+}
+
+/* w[0] = highest degree; er: bit j = word j is an erasure. Repairs w and returns the number of words changed or
+   erased, -1 if there is no codeword near enough. At most 8 words in all, so that noise hardly ever makes one */
+P25_COLD static int rs_repair(uint8_t w[24], uint32_t er)
+{
+    uint8_t s[12], lam[13] = {1}, b[13], t[13], om[12];
+    int i, j, k, L, ne = 0, nf = 0;
+    for (j = 0; j < 24; j++) if (er >> j & 1) {      /* erasure locator */
+        int x = gf_exp[23 - j];
+        if (++ne > 8) return -1;
+        for (k = ne; k >= 1; k--) lam[k] ^= (uint8_t)gm(lam[k - 1], x);
+    }
+    if (!rs_syndromes(w, s)) return ne;
+    for (k = 0; k < 13; k++) b[k] = lam[k];
+    for (L = ne, i = ne; i < 12; i++) {              /* Berlekamp-Massey from there */
+        int d = 0;
+        for (k = 0; k <= i; k++) d ^= gm(lam[k], s[i - k]);
+        for (k = 12; k >= 1; k--) b[k] = b[k - 1];
+        b[0] = 0;
+        if (!d) continue;
+        for (k = 0; k < 13; k++) t[k] = lam[k] ^ (uint8_t)gm(d, b[k]);
+        if (2 * L <= i + ne) {
+            L = i + 1 + ne - L;
+            for (k = 0; k < 13; k++) b[k] = (uint8_t)gdiv(lam[k], d);
+        }
+        for (k = 0; k < 13; k++) lam[k] = t[k];
+    }
+    if (L > RS_MAXW || 2 * L - ne > RS_MAXD) return -1;
+    for (k = L + 1; k < 13; k++) if (lam[k]) return -1;
+    for (i = 0; i < 12; i++) { int v = 0; for (k = 0; k <= i; k++) v ^= gm(lam[k], s[i - k]); om[i] = (uint8_t)v; }
+    for (j = 0; j < 24; j++) {                       /* roots and values (Forney, first root a^1) */
+        int xi = j < 23 ? 40 + j : 0, v = 0, o = 0, dv = 0, p = 0;
+        for (k = 0; k < 13; k++) {
+            int e = lam[k] ? gf_exp[gf_log[lam[k]] + p] : 0;
+            v ^= e;
+            if (k & 1) dv ^= e;                      /* x * lambda'(x) */
+            if (k < 12 && om[k]) o ^= gf_exp[gf_log[om[k]] + p];
+            p += xi; if (p >= 63) p -= 63;       /* no %: the DSP cannot divide */
+        }
+        if (v) continue;
+        if (!dv) return -1;
+        w[j] ^= (uint8_t)gm(gdiv(o, dv), gf_exp[xi]);
+        nf++;
+    }
+    return nf == L && !rs_syndromes(w, s) ? nf : -1;
+}
+
+/* the 12 data words of a suspect LC, repaired with its parity words */
+P25_COLD static int lc_words_rs(const p25_rx_t *p, uint8_t w[24])
+{
+    uint32_t er = 0;
+    int h, fix;
+    if (!gf_exp[0]) gf_init();
+    for (h = 0; h < 24; h++) {
+        int v = lc_hex(p, h, &fix);
+        if (v < 0) { er |= 1u << h; v = 0; }
+        w[h] = (uint8_t)v;
+    }
+    return rs_repair(w, er) >= 0;
+}
+#endif
+
+#if defined(DBG_FECBENCH) && P25_RS
+/* cycles of one repair at its limit: case 0 = 6 wrong words, 1 = 4 erasures and 4 wrong, 2 = nothing wrong */
+P25_COLD uint32_t p25_bench(int c, uint32_t (*tsc)(void))
+{
+    uint8_t w[24];
+    uint32_t t, er = 0;
+    int i, ok;
+    if (!gf_exp[0]) gf_init();
+    for (i = 0; i < 24; i++) w[i] = 0;               /* the zero word is a codeword */
+    if (c == 0) for (i = 0; i < 6; i++) w[4 * i] = (uint8_t)(i + 9);
+    if (c == 1) { er = 0x000F00u; w[9] = 5; w[11] = 33; for (i = 0; i < 4; i++) w[12 + 3 * i] = (uint8_t)(i + 7); }
+    t = tsc(); ok = rs_repair(w, er); t = tsc() - t;
+    return ok < 0 ? 0xFFFFFFFFu : t;
+}
+#endif
+
+/* LDU1 Link Control: hex words 0..11 (the RS parity words 12..23 are not checked). With P25_RS the
+   LC waits for them (lc_done 2) and is checked and repaired */
 P25_COLD static void decode_lc(p25_rx_t *p)
 {
     uint8_t L[9];
     uint32_t bits = 0;
     int h, nb = 0, fixes = 0, i = 0, lcf;
     uint32_t src, dst;
+#if P25_RS
+    uint8_t rw[24];
+    int late = p->lc_done == 2;
+    if (late && !lc_words_rs(p, rw)) {                  /* the signal faded in the parity words? Then only 12 clean data words count */
+        for (h = 0; h < 12; h++) { int fix, w = lc_hex(p, h, &fix); if (w < 0 || fix) { p->n_lc_bad++; return; } rw[h] = (uint8_t)w; }
+    }
+#endif
     for (h = 0; h < 12; h++) {
-        int fix, w = lc_hex(p, h, &fix);
+        int fix, w;
+#if P25_RS
+        if (late) { w = rw[h]; fix = 0; }
+        else {
+            w = lc_hex(p, h, &fix);
+            if (w < 0 || fix || !LC_EARLY) { p->lc_done = 2; return; }
+        }
+#else
+        w = lc_hex(p, h, &fix);
         if (w < 0) { p->n_lc_bad++; return; }
+#endif
         fixes += fix;
         bits = bits << 6 | (uint32_t)w; nb += 6;
         while (nb >= 8) { L[i++] = (uint8_t)(bits >> (nb - 8)); nb -= 8; }
@@ -293,7 +420,10 @@ P25_COLD static int du_step(p25_rx_t *p)
         return 1;
     }
     if (p->duid == P25_LDU1 || p->duid == P25_LDU2) {
-        if (p->duid == P25_LDU1 && !p->lc_done && d_ready(p, lc_base[2] + 39)) { decode_lc(p); p->lc_done = 1; return 1; }
+        if (p->duid == P25_LDU1 && !p->lc_done && d_ready(p, lc_base[2] + 39)) { p->lc_done = 1; decode_lc(p); return 1; }
+#if P25_RS
+        if (p->lc_done == 2 && d_ready(p, lc_base[5] + 39)) { decode_lc(p); p->lc_done = 1; return 1; }
+#endif
         if (p->duid == P25_LDU2 && !p->es_done && d_ready(p, lc_base[3] + 19)) { decode_es(p); p->es_done = 1; return 1; }
         if (p->next_imbe < 9 && d_ready(p, imbe_base[p->next_imbe] + 143)) { decode_imbe(p, p->next_imbe++); return 1; }
     }

@@ -233,7 +233,7 @@ static uint32_t b_cal_n DDRBSS;
 static uint32_t dl_cal_n DDRBSS;                 /* calibration: downlink-phased key-up n uses (n % 8) x TX_DL_SWEEP symbols */
 #endif
 
-static ysf_rx_t ysfA HIRX, ysfB HIRX;     /* link.cmd HIRX: zeroed by their init in init_all */
+static ysf_rx_t ysfA DDRBSS, ysfB DDRBSS;  /* zeroed by their init in init_all; not HIRX: no room there with YSF_SOFT */
 static ysf_rx_t *const ysfs[2] = { &ysfA, &ysfB };
 
 /* NXDN48 (2400 sym/s): own light front end per band (12 kHz matched filter), see nxdn_rx.h */
@@ -694,6 +694,41 @@ COLD __attribute__((noinline)) static void load_meas(uint32_t t0, uint32_t dt, u
    (m17_call_update, m17_tx_hold), 4 the whole d74_process (entry to return) */
 static uint32_t prof_entry, prof_sum[5], prof_max[5];
 #define PROF_ACC(i, d) do { uint32_t d_ = (d); prof_sum[i] += d_; if (d_ > prof_max[i]) prof_max[i] = d_; } while (0)
+#endif
+
+#ifdef DBG_FECBENCH
+/* measurement build (make dsp FEC=1 FECBENCH=1): the error correction's worst case per step, run while no digital signal
+   is there and nothing is sent, one step every 128 ms, so mostly with cold caches as in use. Status words 0xA5000080 + step:
+   last, worst, runs << 8 | step */
+#define FB_N 11
+static uint32_t tx_last_tsc;
+uint32_t ysf_bench(const ysf_rx_t *y, int c, uint32_t (*tsc)(void));
+uint32_t p25_bench(int c, uint32_t (*tsc)(void));
+uint32_t dmr_bench(int c, uint32_t (*tsc)(void));
+static uint32_t fb_last[FB_N] DDRBSS, fb_max[FB_N] DDRBSS, fb_n[FB_N] DDRBSS;
+static uint32_t fb_asleep DDRBSS, fb_flat[2] DDRBSS;
+/* why a receiver stands still (YSF silent until a power cycle, 2026-12-31): 0xA500008F every 2 s: blocks since the DSP's start;
+   blocks asleep (battery saver) | flag now << 16 | receivers held now << 17; blocks with a flat input (squelched) A | B << 16 of the last 2 s */
+COLD static void fb_state(int asleep, int held)
+{
+    int b;
+    fb_asleep += (uint32_t)asleep;
+    for (b = 0; b < 2; b++) if (idle_run[b] >= IDLE_BLOCKS) fb_flat[b]++;
+    if (blocks % 4000u != 1900u) return;
+    enqueue3(0, 0xA500008Fu, blocks, fb_asleep | (uint32_t)asleep << 16 | (uint32_t)held << 17, fb_flat[0] | fb_flat[1] << 16);
+    fb_asleep = fb_flat[0] = fb_flat[1] = 0;
+}
+COLD static void fb_step(void)
+{
+    uint32_t t;
+    int i;
+    if (blocks & 255u || blocks < 40000u) return;     /* 20 s after boot */
+    i = (int)((blocks >> 8) % FB_N);
+    t = i < 5 ? ysf_bench(&ysfA, i, read_tsc) : i < 8 ? p25_bench(i - 5, read_tsc) : dmr_bench(i - 8, read_tsc);
+    fb_last[i] = t; fb_n[i]++;
+    if (t > fb_max[i]) fb_max[i] = t;
+    enqueue3(0, 0xA5000080u + (uint32_t)i, fb_last[i], fb_max[i], fb_n[i] << 8 | (uint32_t)i);
+}
 #endif
 
 /* stack high-water mark: the lowest word that lost its fill. Swept 16 words per block (cp_account) instead of all
@@ -1505,7 +1540,7 @@ COLD static void on_m17_call(void *ctx, int kind, const char *src, const char *d
     int band = (int)(intptr_t)ctx, i;
     (void)src; (void)dst;
     if (kind == 2) { ann_last_block = blocks; c2_rep = C2_REPEAT; return; }   /* stream end: nothing to conceal */
-    for (i = 0; i < 6; i++) { ann_payload[i] = m->lsf.src[i]; ann_payload[6 + i] = m->lsf.dst[i]; }
+    { const uint8_t *c = m17_caller(&m->lsf); for (i = 0; i < 6; i++) { ann_payload[i] = c[i]; ann_payload[6 + i] = m->lsf.dst[i]; } }
     ann_payload[12] = (uint8_t)band; ann_payload[13] = (uint8_t)(type >> 8); ann_payload[14] = (uint8_t)type;
     ann_payload[15] = (uint8_t)kind;
     ann_cmd = 0x5F; ann_len = 16;
@@ -1996,6 +2031,24 @@ int sim_asleep;
 #else
 #define DSP_ASLEEP() (*(volatile const uint8_t *)0x118207F4u == 1u)
 #endif
+/* The request alone is not enough: it can stay 1 with the clock at full speed and a signal on the band (2026-12-31: YSF
+   silent for 5 min while the hotspot sent 2 min of calls; a power cycle cured it). So we pause at once when it comes, the
+   clock drops a moment later, but go on once STUCK_BLKS blocks came with full cycles (139205; at 1/6 about 23200). From
+   there only SLOW_BLKS short blocks in a row pause again: a single one just follows a late block */
+#define SLOW_CYC 100000u
+#define STUCK_BLKS 200                               /* 100 ms */
+#define SLOW_BLKS 3
+static uint32_t blk_tsc;
+static int blk_full, blk_slow;
+static int dsp_asleep(void)                          /* once per block */
+{
+    uint32_t t = read_tsc(), iv = t - blk_tsc;
+    blk_tsc = t;
+    if (!DSP_ASLEEP()) { blk_full = blk_slow = 0; return 0; }
+    if (iv < SLOW_CYC) { if (++blk_slow >= SLOW_BLKS) blk_full = 0; }
+    else { blk_slow = 0; if (blk_full < STUCK_BLKS) blk_full++; }
+    return blk_full < STUCK_BLKS;
+}
 
 int16_t *d74_process(void *ring, int16_t *src)
 {
@@ -2014,7 +2067,8 @@ int16_t *d74_process(void *ring, int16_t *src)
     if (!inited) init_all();
     m17b = m17_call_update();                         /* (also runs the MMDVM terminal host-frame stage, trm_tick;
                                                          the bands do not yield to it yet, see cyc_max) */
-    hold = m17_tx_hold() || DSP_ASLEEP();             /* band_restart when it ends */
+    hold = dsp_asleep();                              /* band_restart when it ends */
+    if (m17_tx_hold()) hold = 1;
     t0 = read_tsc();
 #ifdef DBG_PROF
     PROF_ACC(3, t0 - prof_entry);
@@ -2104,6 +2158,10 @@ int16_t *d74_process(void *ring, int16_t *src)
     }
 #ifdef DBG_XEBENCH
     xe_bench_block();
+#endif
+#ifdef DBG_FECBENCH
+    fb_state(DSP_ASLEEP(), hold);
+    if (!busy && !hold && read_tsc() - tx_last_tsc > 28000000u && !pres[0] && !pres[1] && owner < 0) fb_step();
 #endif
 
     /* speaker: decoded voice (or silence) while DMR is present or playing */

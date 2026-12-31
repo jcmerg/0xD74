@@ -309,15 +309,11 @@ NX_HOT void nxdn_rx_process(nxdn_rx_t *n, const int16_t *x, int cnt)
     nxdn_rx_block(n);                 /* symbol collection / flywheel: once per call is enough */
 }
 
-/* soft bits of one symbol (normalised to +-1/+-3): first bit = sign (1 = negative), second = outer */
-static void sym_soft(float v, uint8_t *hi, uint8_t *lo)
-{
-    float a = v < 0 ? -v : v;
-    float h = (float)K5_ERASE * (1.0f - 0.5f * v);
-    float l = (float)K5_ERASE * (1.0f + (a - 2.0f));
-    *hi = (uint8_t)(h <= 0 ? 0 : h >= (float)K5_Q ? K5_Q : (int)(h + 0.5f));
-    *lo = (uint8_t)(l <= 0 ? 0 : l >= (float)K5_Q ? K5_Q : (int)(l + 0.5f));
-}
+/* slopes of the soft bits (k5_soft) */
+#ifndef NXDN_SL_H
+#define NXDN_SL_H 1.5f
+#define NXDN_SL_L 1.4f
+#endif
 
 /* stage 0: levels, soft bits, descramble, LICH, SACCH */
 NX_COLD static void service_frame(nxdn_rx_t *n)
@@ -343,6 +339,7 @@ NX_COLD static void service_frame(nxdn_rx_t *n)
         }
     }
     ig = 1.0f / g;
+    k5_touch(n->soft, sizeof n->soft);
     for (k = 0; k < NXDN_SYNC_SYMS; k++) {
         int d = (fsw_bytes[k >> 2] >> (6 - 2 * (k & 3))) & 3;
         n->soft[2 * k] = (uint8_t)((d >> 1) ? K5_Q : 0);
@@ -351,7 +348,7 @@ NX_COLD static void service_frame(nxdn_rx_t *n)
     for (k = 0; k < NXDN_SYMS - NXDN_SYNC_SYMS; k++) {
         int b = 2 * (k + NXDN_SYNC_SYMS);
         float u = (n->sv[k] - c) * ig;
-        sym_soft(u, &n->soft[b], &n->soft[b + 1]);
+        n->soft[b] = (uint8_t)k5_soft_h(u, NXDN_SL_H); n->soft[b + 1] = (uint8_t)k5_soft_l(u, NXDN_SL_L);
         if ((nxdn_scrambler[b >> 3] >> (7 - (b & 7))) & 1) n->soft[b] = (uint8_t)(K5_Q - n->soft[b]);
         if (k < 8 && (u < 2.0f && u > -2.0f)) inner++;
     }

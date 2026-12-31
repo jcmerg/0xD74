@@ -168,3 +168,13 @@ c2s_test_dsp: c2s_test.c $(C2DSP_SRC)
 	for f in $(C2DSP_SRC); do $(CC) -O2 -w $(C2DEF) -D__EMBEDDED__ -DC2_ARENA_BYTES=98304 -I../codec2/c2_sys -I../codec2 -I../vocoder \
 	    -ffunction-sections -fdata-sections -c $$f -o c2dsp/$$(basename $$f .c).o || exit 1; done
 	$(CC) -O2 -w -I../codec2 -o $@ c2s_test.c c2dsp/*.o -Wl,-dead_strip -lm
+# weak-signal gain of the soft YSF Viterbi and the P25 LC repair (off in the firmware): make rx_gain && ./rx_gain_old && ./rx_gain_new
+RXG := rx_gain_test.c ../nxdn_tx.c ../nxdn_rx.c ../m17_tx.c ../m17_rx.c ../m17.c ../dmr_tx.c ../ysf_tx.c ../ysf_rx.c ../p25_tx.c ../p25_rx.c ../golay24.c ../k5.c ../dmr_rx.c $(VOC)
+rx_gain: rx_gain_old rx_gain_new
+rx_gain_old: $(RXG)
+	$(CC) $(CFLAGS) -DHOST -DYSF_SOFT=0 -DP25_RS=0 -DDMR_FEC=0 -o $@ $^ -lm
+rx_gain_new: $(RXG)
+	$(CC) $(CFLAGS) -DHOST -DYSF_SOFT=1 -DP25_RS=1 -DDMR_FEC=1 -o $@ $^ -lm
+# voice bits of each mode: hard decisions against soft ones, ./voice_gain_test [mode] [calls] [from dB] [to dB] [step]
+voice_gain_test: voice_gain_test.c rx_gain_test.c ../p25_rx.c ../ysf_tx.c ../ysf_rx.c ../p25_tx.c ../nxdn_tx.c ../nxdn_rx.c ../m17_tx.c ../m17_rx.c ../m17.c ../dmr_tx.c ../golay24.c ../k5.c ../dmr_rx.c $(VOC)
+	$(CC) $(CFLAGS) -Wno-unused-function -DHOST -o $@ $(filter-out rx_gain_test.c ../p25_rx.c,$^) -lm

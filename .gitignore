@@ -110,3 +110,6 @@ src/dsp/build.extra
 /src/vocoder/xombe/
 src/test/dmr_data_test
 src/test/dmr_sms_test
+src/test/rx_gain_old
+src/test/rx_gain_new
+src/test/voice_gain_test

@@ -32,6 +32,12 @@ typedef void (*p25_voice_cb)(void *ctx, const char d[88], int errs);
 /* kind 0 = Link Control (LDU1; lcf 0x00 group: dst = TG, 0x03 unit-to-unit: dst = target ID), 2 = end of call */
 typedef void (*p25_call_cb)(void *ctx, int kind, int lcf, uint32_t src, uint32_t dst, int nac);
 
+/* 1 = a Link Control with bit errors is repaired with its Reed-Solomon parity. Off: host experiment
+   (test/rx_gain_test.c), its cost on the DSP is not measured */
+#ifndef P25_RS
+#define P25_RS 0
+#endif
+
 typedef struct {
     dmr_rx_t *fe;
     int      aux;                    /* our index in fe->aux_on[] */
@@ -48,7 +54,7 @@ typedef struct {
     int      bs_n;
     /* decode progress of this DU */
     int      duid, nac, nid_dist, nid_done;
-    int      next_imbe, lc_done, es_done;
+    int      next_imbe, lc_done, es_done;   /* lc_done: 1 = done, 2 = waits for the parity words (P25_RS) */
     /* call state */
     int      in_call, encrypted, enc_vote, last_duid, call_nac;
     uint32_t expect;                 /* expected sample time of the next sync's last symbol */

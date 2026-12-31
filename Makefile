@@ -42,6 +42,17 @@ ifeq ($(SMSLOG),1)
 DSP_DBG   += -DDBG_SMS
 ARM_EXTRA += -DSMS_LOG=1
 endif
+# FEC: the receivers' extra error correction (DMR and P25 link control repaired, YSF soft decisions; what it gains:
+# src/test/rx_gain_test.c); on unless FEC=0. FECBENCH=1 (never a release): with the measurement of its cycles over USB
+# (tools/dmr_pkt.py)
+FEC ?= 1
+ifeq ($(FECBENCH),1)
+FEC       := 1
+DSP_DBG   += -DDBG_FECBENCH
+endif
+ifeq ($(FEC),1)
+DSP_FLAGS += '-DDMR_FEC=1' '-DP25_RS=1' '-DYSF_SOFT=1'
+endif
 # DEBUG=1 (and CRASHLOG=1): the ARM also gets the development CAT commands (screenshots with tools/thd74dbg.py, memory
 # writes, keys, SD card; src/arm/catext.c) and the caller-ID diagnostics. The release has only ZV and ZR (read-only),
 # which the codeplug editor and the installer use. Also a log of the last steps and a memory read that works while the UI

@@ -12,6 +12,31 @@
 #define K5_ERASE (K5_Q / 2)      /* punctured / unknown */
 #define K5_MAXSTEPS 400
 
+/* the DSP's L1D cache takes in a line on reads only: a write to memory that is not in it goes to the DDR, about 20 cycles
+   each (measured 2026-12-31). Read a buffer's lines once before filling it */
+static inline void k5_touch(const void *p, int n)
+{
+#ifdef __TMS320C6X__
+    const volatile uint8_t *q = (const volatile uint8_t *)p;
+    int i;
+    for (i = 0; i < n; i += 64) (void)q[i];
+    (void)q[n - 1];
+#else
+    (void)p; (void)n;
+#endif
+}
+
+/* soft bits of a 4FSK symbol (normalised to +-1/+-3): _h first bit = sign (1 = negative), _l second = outer. The slopes are per
+   mode; steep ones are right for an FM discriminator's noise, whose clicks are loud but not sure (test/rx_gain_test.c) */
+static inline int k5_clip(float x)            /* 0..K5_Q, rounded; the comparisons in integers: cheaper on the DSP */
+{
+    int i = (int)(x + 0.5f);
+    i = i < 0 ? 0 : i;
+    return i > K5_Q ? K5_Q : i;
+}
+static inline int k5_soft_h(float v, float sl) { return k5_clip((float)K5_ERASE * (1.0f - sl * v)); }
+static inline int k5_soft_l(float v, float sl) { return k5_clip((float)K5_ERASE * (1.0f + sl * ((v < 0 ? -v : v) - 2.0f))); }
+
 /* encode n bits (one per byte) -> 2n coded bits (one per byte) */
 void k5_encode(const uint8_t *in, int n, uint8_t *out);
 /* decode nsteps symbol pairs soft[2*i], soft[2*i+1]; the trellis must end in state 0 (4 tail bits

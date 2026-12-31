@@ -29,6 +29,12 @@ typedef void (*ysf_imbe_cb)(void *ctx, const char d[88], int errs);
    src/dst are 10 chars, space padded (not NUL terminated); either may be NULL */
 typedef void (*ysf_call_cb)(void *ctx, int kind, const char *src, const char *dst, int dgid);
 
+/* 1 = soft-decision Viterbi for the FICH and the data channel (callsigns). Off: host experiment (test/rx_gain_test.c),
+   its cost on the DSP is not measured */
+#ifndef YSF_SOFT
+#define YSF_SOFT 0
+#endif
+
 typedef struct {
     dmr_rx_t *fe;                /* front end owning the sample ring */
     /* frame being collected */
@@ -44,6 +50,9 @@ typedef struct {
        4 = VW voice pending (one IMBE frame per call, vw_j next) */
     int      stage, want_voice, vw_j;
     uint8_t  frame[120];         /* sliced frame being decoded: sync(5) FICH(25) payload(90) */
+#if YSF_SOFT
+    uint8_t  soft[2 * (YSF_SYMS - YSF_SYNC_SYMS)];   /* soft bits of the symbols after the sync (k5.h) */
+#endif
     /* flywheel over missed syncs */
     uint32_t expect;
     int      fly_ok, fly_run;

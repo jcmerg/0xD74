@@ -144,6 +144,12 @@ void m17_call_decode(const uint8_t in[6], char *out)
     out[n] = 0;
 }
 
+int m17_has_ecd(const m17_lsf_t *l)
+{
+    return (l->type[1] & M17_TYPE_META_MASK) == M17_TYPE_ECD && !is_zero6(l->meta) && cmp6(l->meta, b40_9) < 0;
+}
+const uint8_t *m17_caller(const m17_lsf_t *l) { return m17_has_ecd(l) ? l->meta : l->src; }
+
 int m17_call_encode(const char *in, uint8_t out[6])
 {
     uint8_t v[6] = { 0, 0, 0, 0, 0, 0 };

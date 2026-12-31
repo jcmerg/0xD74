@@ -3,6 +3,20 @@
 Versions are shown on the radio in **Menu → Configuration → System → 991 Version**. Flash both images (DSP and ARM) when
 you update: see [Flash](README.md#flash).
 
+## V2.17 (2026-12-31)
+
+### Fixed
+- **No reception in DMR, YSF, NXDN, M17 and P25 until a restart, with the battery saver on (V2.12 to V2.16):** the S-meter moved, but the
+  radio stayed silent. The receivers waited for the end of a sleep that never came. Now they only pause while the processor really runs
+  slower.
+- **M17 over a hotspot or repeater:** the display showed the hotspot's callsign for every call. Now it shows who is talking, if the
+  hotspot sends that along (extended callsign data).
+
+### Changed
+- **Weak signals:** caller and talkgroup of DMR and P25 calls are repaired with the error correction that these modes send along, so they
+  show up on weaker signals; in P25 they appear about 0.06 seconds later. YSF, NXDN and M17 weigh uncertain bits better, which helps a
+  little at the edge of the range. (The gains are from simulations.)
+
 ## V2.16 (2026-12-30)
 
 ### Fixed
