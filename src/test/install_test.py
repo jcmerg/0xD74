@@ -8,6 +8,8 @@ import struct
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
@@ -20,8 +22,9 @@ import thd74flash as tf                                                 # noqa: 
 
 class Radio:
     """state off/normal/prog; plan = what the user does each time the program waits for the radio to change."""
-    def __init__(self, plan, state="normal", ident="TH-D74", fv="1.11", lose=0, cut=None, marker=True):
+    def __init__(self, plan, state="normal", ident="TH-D74", fv="1.11", lose=0, cut=None, marker=True, deny=0):
         self.plan, self.state, self.ident, self.fv, self.lose, self.cut = list(plan), state, ident, fv, lose, cut
+        self.deny = deny                    # the port refuses this many times
         self.flash = bytearray(b"\xff" * 0x1000000)
         self.boot(state)
 
@@ -103,6 +106,9 @@ class Port:
     def __init__(self, port, *a, **k):
         if R.state == "off":
             raise serial.SerialException("no such port")
+        if R.deny:
+            R.deny -= 1
+            raise serial.SerialException(13, "could not open port sim: [Errno 13] Permission denied")
 
     def write(self, d): R.write(d)
     def reset_input_buffer(self): R.out = b""
@@ -167,6 +173,18 @@ def run(name, expect, answers=("yes",), argv=(), **k):
     return ok
 
 
+def run_linux(name, expect, group="uucp", **k):
+    """run() as on Linux, with the port belonging to this group (None: a group ID without a name)."""
+    def getgrgid(gid):
+        if group is None:
+            raise KeyError(gid)
+        return SimpleNamespace(gr_name=group)
+    with mock.patch.object(sys, "platform", "linux"), \
+            mock.patch.dict(sys.modules, grp=SimpleNamespace(getgrgid=getgrgid)), \
+            mock.patch.object(install, "os", SimpleNamespace(stat=lambda p: SimpleNamespace(st_gid=1))):
+        return run(name, expect, **k)
+
+
 UPDATER = sys.argv[1]
 install.OUT = Path(tempfile.mkdtemp()) / "install"      # never the folder a real installation reads
 stock = install.load_updater(Path(UPDATER))
@@ -189,5 +207,9 @@ res = [
     run("older firmware", ["runs firmware 1.10"], plan=[], fv="1.10"),
     run("another model", ["not a TH-D74"], plan=[], ident="TH-D75"),
     run("user says no", ["Nothing was changed"], plan=[], answers=("no",)),
+    run_linux("Linux: not in the port's group", ["usermod -aG uucp $USER"], plan=[], deny=10**6),
+    run_linux("Linux: the port belongs to root", ["no group you could join"], group="root", plan=[], deny=10**6),
+    run_linux("Linux: the port's group has no name", ["no group you could join"], group=None, plan=[], deny=10**6),
+    run_linux("Linux: the port gets its group late", DONE, plan=GOOD, deny=3),
 ]
 sys.exit(0 if all(res) else 1)

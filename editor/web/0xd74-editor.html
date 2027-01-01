@@ -4,7 +4,7 @@
 <!-- Made by make_single.mjs from index.html and the modules next to it: do not edit here. -->
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-tIwwvTUk0nHvTVDJ4Sl/+hCWZr3C80+hAo4vRWpKols='; style-src 'unsafe-inline'; img-src data:; connect-src https://api.brandmeister.network; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-b20wPULq2PX1b/uanoCQFXmLJsrQbZ6cb/xD2ijt44w='; style-src 'unsafe-inline'; img-src data:; connect-src https://api.brandmeister.network; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>0xD74 codeplug</title>
 <style>
@@ -2543,8 +2543,9 @@ $('cundo').onclick = () => dpost('/api/revert', { list: 'csl' }); $('rundo').onc
 async function refresh() {
   S = await api('/api/state');
   $('start').hidden = S.loaded; $('data').hidden = !S.loaded; $('lshow').hidden = !S.loaded; $('save').disabled = $('csv').disabled = !S.loaded;
-  const nc = S.loaded ? S.changes.length : 0; $('write').disabled = !nc || !S.from_radio; $('write').textContent = nc ? `Write to radio (${nc})` : 'Write to radio';
-  $('write').title = nc && !S.from_radio ? 'Only a codeplug read from the radio can be written.' : '';
+  const nc = S.loaded ? S.changes.length : 0; $('write').disabled = !S.loaded || !S.from_radio; $('write').textContent = nc ? `Write to radio (${nc})` : 'Write to radio';
+  $('write').title = S.loaded && !S.from_radio ? 'Only a codeplug read from the radio can be written. Choose Read radio first.'
+    : S.loaded && !nc ? 'Nothing to write yet: change something first.' : '';
   $('source').textContent = S.loaded ? S.source : '';
   if (S.loaded) {
     options($('fmode'), 'All modes', [...new Set(S.channels.map(c => c.mode))].sort().map(m => [m, m]));
@@ -2699,7 +2700,9 @@ $('del').onclick = async () => { try { await json('/api/channel', { n: cur.n, fo
 $('undo').onclick = async () => { try { await json('/api/revert', { n: cur.n }); $('dlg').close(); await refresh(); } catch (x) { fail(x); } };
 $('add').onclick = () => openChannel(null);
 $('rows').onclick = e => { const tr = e.target.closest('tr[data-n]'); if (tr) openChannel(S.channels.find(c => c.n === Number(tr.dataset.n))); };
-$('write').onclick = () => { $('wlist').replaceChildren(...S.changes.map(c => el('li', `${c.kind} ${c.label}` + (c.was ? ` (was ${c.was})` : '')))); $('wdlg').showModal(); };
+$('write').onclick = () => {
+  if (!S.changes.length) return say('Nothing to write yet. Change something first; the button then counts your changes.');
+  $('wlist').replaceChildren(...S.changes.map(c => el('li', `${c.kind} ${c.label}` + (c.was ? ` (was ${c.was})` : '')))); $('wdlg').showModal(); };
 $('wno').onclick = () => $('wdlg').close();
 $('wall').onclick = async () => { $('wdlg').close(); try { await json('/api/revert', {}); await refresh(); } catch (e) { say(e.message); } };
 $('wyes').onclick = async () => { $('wdlg').close(); say(); if (!ED.serial) return say(NOSERIAL); try { await json('/api/write', {}); watch(); } catch (e) { say(e.message); } };

@@ -16,6 +16,11 @@ you update: see [Flash](README.md#flash).
 - **Weak signals:** caller and talkgroup of DMR and P25 calls are repaired with the error correction that these modes send along, so they
   show up on weaker signals; in P25 they appear about 0.06 seconds later. YSF, NXDN and M17 weigh uncertain bits better, which helps a
   little at the edge of the range. (The gains are from simulations.)
+- **`install.py` on Linux:** when access to the radio's port is refused, it names the group the port really belongs to (`uucp` on
+  Arch-based systems, not always `dialout`), and it tries again for 3 seconds while the port is being set up (by Sam Grimee,
+  from OpenD74).
+- **Codeplug editor:** **Write to radio** can be clicked after reading the radio and says when there is nothing to write yet
+  (idea from OpenD74).
 
 ## V2.16 (2026-12-30)
 

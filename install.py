@@ -143,16 +143,41 @@ def find_port():
     return ports[0] if ports else None
 
 
+def open_port(port):
+    """Open the port. Linux creates it a moment before it sets its group, so a refusal only counts if it lasts."""
+    import serial
+    end = time.monotonic() + 3
+    while True:
+        try:
+            return serial.Serial(port, 9600, timeout=0.7, write_timeout=2)
+        except (OSError, serial.SerialException) as e:
+            if not (sys.platform.startswith("linux") and "ermission" in str(e) and time.monotonic() < end):
+                raise
+        time.sleep(0.2)
+
+
+def no_access(port):
+    """What to do about a port this user may not open. Its group depends on the distribution (dialout, uucp, ...)."""
+    import grp
+    try:
+        group = grp.getgrgid(os.stat(port).st_gid).gr_name
+    except (OSError, KeyError):
+        group = "root"
+    if group == "root":                     # never suggest joining it
+        return f"You may not use {port}, and it belongs to no group you could join. Check your system's udev rules."
+    return f"You may not use {port}. Run  sudo usermod -aG {group} $USER  then log out and in again."
+
+
 def talk(port, *commands):
     """Replies of a normally running radio; None = silent (programming mode, or still starting)."""
     import serial
     try:
-        s = serial.Serial(port, 9600, timeout=0.7, write_timeout=2)
+        s = open_port(port)
     except (OSError, serial.SerialException) as e:
         if not find_port():
             return None
         if "ermission" in str(e) and sys.platform.startswith("linux"):
-            raise Stop(f"You may not use {port}. Run  sudo usermod -aG dialout $USER  then log out and in again.")
+            raise Stop(no_access(port))
         raise Stop("Another program is using the radio. Close it (codeplug editor, terminal, hotspot program) "
                    "and try again.")
     try:
